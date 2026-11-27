@@ -24,13 +24,13 @@
     "./mcp": "./src/adapters/mcp/server.ts"
   },
   "scripts": {
-    "test": "node scripts/test.mjs",
-    "test:core": "node scripts/test.mjs --core",
-    "test:mcp": "node scripts/test.mjs --mcp",
-    "test:pi": "node scripts/test.mjs --pi",
-    "lint": "oxlint src tests scripts",
-    "format": "oxfmt src tests scripts",
-    "format:check": "oxfmt --check src tests scripts",
+    "test": "node tests/run.mjs",
+    "test:core": "node tests/run.mjs --core",
+    "test:mcp": "node tests/run.mjs --mcp",
+    "test:pi": "node tests/run.mjs --pi",
+    "lint": "oxlint src tests",
+    "format": "oxfmt src tests",
+    "format:check": "oxfmt --check src tests",
     "typecheck": "tsc --noEmit",
     "check": "npm run lint && npm run format:check && npm run typecheck && npm test"
   },
