@@ -1,0 +1,448 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const scratch = mkdtempSync(join(tmpdir(), "context-mcp-test-"));
+const store = join(scratch, "store");
+const sessions = join(scratch, "sessions");
+const transcript = join(scratch, "transcript.jsonl");
+mkdirSync(sessions, { recursive: true });
+writeFileSync(
+  transcript,
+  [
+    JSON.stringify({ role: "user", content: "Investigate MCP extraction" }),
+    JSON.stringify({ role: "assistant", content: "Core SQLite tests are passing." }),
+  ].join("\n") + "\n",
+);
+
+const transport = new StdioClientTransport({
+  command: process.execPath,
+  args: [join(repoRoot, "src/adapters/mcp/server.ts")],
+  env: {
+    ...process.env,
+    CONTEXT_STORE_PATH: store,
+    CONTEXT_SESSION_DIR: sessions,
+    CONTEXT_SESSION_ID: "mcp-test-session-1",
+    CONTEXT_HOST: "antigravity",
+  },
+});
+const client = new Client({ name: "context-test-client", version: "0.1.0" });
+
+async function call(name, args = {}) {
+  const response = await client.callTool({ name, arguments: args });
+  return response;
+}
+
+try {
+  await client.connect(transport);
+
+  // 1. Tool listing: 11 context tools, matching mcpToolNames 1:1, zero task/linear tools
+  const { mcpToolNames } = await import("../../src/core/shared/schemas.ts");
+  const { tools } = await client.listTools();
+  const names = tools.map((t) => t.name).sort();
+  assert.deepEqual(names, [...mcpToolNames].sort());
+
+  // Unknown tool with malformed _session_id returns Unknown tool error (not TypeError)
+  const unknownTool = await call("nonexistent_tool", { _session_id: 42 });
+  assert.equal(unknownTool.isError, true);
+  assert.match(unknownTool.content[0].text, /Unknown tool/);
+
+  // 2. Unattached status & recap
+  const status0 = await call("context", { action: "status" });
+  assert.equal(status0.isError, undefined);
+  assert.equal(status0.structuredContent.selected, null);
+
+  const recap0 = await call("context_project_recap");
+  assert.equal(recap0.structuredContent.attached, false);
+
+  // 3. Create project, attach, verify brief + AGY guidance (no Pi-only codemode/pi-history)
+  const created = await call("context_project", {
+    action: "create",
+    title: "Extract Context MCP",
+    outcome: "Use durable context across Pi and Antigravity",
+  });
+  const projectId = created.structuredContent.todo.id;
+  assert.ok(projectId);
+
+  const attached = await call("context", { action: "attach", selector: projectId });
+  assert.equal(attached.structuredContent.selected, projectId);
+  assert.equal(attached.structuredContent.brief.context_model, 2);
+  assert.doesNotMatch(attached.structuredContent.guidance, /codemode|pi-history/);
+
+  // 4. Detach blocked until checkpoint or ack; malformed ack & malformed _session_id must NOT unlock detach
+  const blockedDetach = await call("context", { action: "detach" });
+  assert.equal(blockedDetach.isError, true);
+  assert.match(blockedDetach.content[0].text, /Checkpoint or acknowledge/);
+
+  const badAck = await call("context_project_ack", { id: projectId });
+  assert.equal(badAck.isError, true);
+  const badNumericSessionAck = await call("context_project_ack", {
+    id: projectId,
+    reason: "no_change",
+    explanation: "Malformed numeric session ID",
+    _session_id: 42,
+  });
+  assert.equal(badNumericSessionAck.isError, true);
+  const badOverlengthSessionAck = await call("context_project_ack", {
+    id: projectId,
+    reason: "no_change",
+    explanation: "Malformed overlength session ID",
+    _session_id: "x".repeat(201),
+  });
+  assert.equal(badOverlengthSessionAck.isError, true);
+  const stillBlockedDetach = await call("context", { action: "detach" });
+  assert.equal(stillBlockedDetach.isError, true);
+
+  // Valid ack starting from unacknowledged state unlocks bookkeeping
+  const ackInitial = await call("context_project_ack", {
+    id: projectId,
+    reason: "no_change",
+    explanation: "Verified initial attached state before checkpoint",
+  });
+  assert.equal(ackInitial.isError, undefined);
+
+  // 5. Checkpoint with evidence, and verify approval gate on outcome change
+  const gated = await call("context_project_checkpoint", {
+    id: projectId,
+    revision: 1,
+    key: "cp-gated",
+    changes: { outcome: "Unauthorized scope expansion" },
+  });
+  assert.equal(gated.isError, true);
+  assert.match(gated.content[0].text, /approval_evidence/);
+
+  const cp = await call("context_project_checkpoint", {
+    id: projectId,
+    revision: 1,
+    key: "cp-1",
+    changes: { evidence: { add: ["Stdio MCP server verified with real SDK client"] } },
+  });
+  assert.equal(cp.isError, undefined);
+  assert.equal(cp.structuredContent.todo.revision, 2);
+  assert.equal(cp.structuredContent.evidence_ids.length, 1);
+
+  // 6. Malformed artifact action must reject without mutating revision or catalog
+  const badArt = await call("context_project_artifact", {
+    action: "not-a-supported-action",
+    id: projectId,
+    revision: 2,
+    title: "Should reject",
+    kind: "design",
+    description: "Malformed action",
+    lifecycle: "current",
+    required: false,
+    applies_to: [],
+    body: "Must not save",
+  });
+  assert.equal(badArt.isError, true);
+  const unchangedAfterBadArt = await call("context_project", {
+    action: "get",
+    selector: projectId,
+    view: "active",
+  });
+  assert.equal(unchangedAfterBadArt.structuredContent.todo.revision, 2);
+  assert.equal(unchangedAfterBadArt.structuredContent.todo.artifacts.length, 0);
+
+  // 7. Artifact upsert + pinned line read + real anchored body_edits edit
+  const art = await call("context_project_artifact", {
+    action: "upsert",
+    id: projectId,
+    revision: 2,
+    title: "MCP Design",
+    kind: "design",
+    description: "Architecture notes",
+    lifecycle: "current",
+    required: true,
+    applies_to: [],
+    body: "Line one\nLine two\n",
+  });
+  assert.equal(art.isError, undefined);
+  const artifactId = art.structuredContent.todo.artifacts[0].id;
+  const version = art.structuredContent.todo.artifacts[0].path;
+
+  const lines = await call("context_project_artifact", {
+    action: "read",
+    id: projectId,
+    artifact_id: artifactId,
+    expected_version: version,
+    start_line: 1,
+    end_line: 2,
+  });
+  assert.equal(lines.isError, undefined);
+  assert.match(
+    lines.structuredContent.body,
+    /^1:[a-f0-9]{16}\|Line one\n2:[a-f0-9]{16}\|Line two\n$/,
+  );
+  const line2Anchor = lines.structuredContent.body.split("\n")[1].split("|")[0];
+  const editedArt = await call("context_project_artifact", {
+    action: "upsert",
+    id: projectId,
+    revision: 3,
+    artifact_id: artifactId,
+    expected_version: version,
+    title: "MCP Design",
+    kind: "design",
+    description: "Architecture notes",
+    lifecycle: "current",
+    required: true,
+    applies_to: [],
+    body_edits: [{ start: line2Anchor, new_text: "Line two updated" }],
+  });
+  assert.equal(editedArt.isError, undefined);
+  const editedVersion = editedArt.structuredContent.todo.artifacts[0].path;
+  const readEdited = await call("context_project_artifact", {
+    action: "read",
+    id: projectId,
+    artifact_id: artifactId,
+    expected_version: editedVersion,
+    offset: 0,
+  });
+  assert.equal(readEdited.structuredContent.body, "Line one\nLine two updated\n");
+
+  // 8. Exercise context_project_search, context_project_record, context_project_tighten, context_project_ack
+  const projSearch = await call("context_project_search", {
+    query: "Line two updated",
+    selector: projectId,
+  });
+  assert.equal(projSearch.isError, undefined);
+  assert.equal(projSearch.structuredContent.results.length, 1);
+
+  const recPage = await call("context_project_record", {
+    id: projectId,
+    expected_revision: 4,
+    source_kind: "evidence",
+    index: 0,
+  });
+  assert.equal(recPage.isError, undefined);
+  assert.match(recPage.structuredContent.body, /Stdio MCP server verified/);
+
+  const tightened = await call("context_project_tighten", {
+    id: projectId,
+    revision: 4,
+    reason: "Test reversible tightening",
+    retire_artifacts: [artifactId],
+  });
+  assert.equal(tightened.isError, undefined);
+  assert.equal(tightened.structuredContent.revision, 5);
+  const afterTighten = await call("context_project", {
+    action: "get",
+    selector: projectId,
+    view: "full",
+  });
+  const retiredArt = afterTighten.structuredContent.todo.artifacts.find((a) => a.id === artifactId);
+  assert.equal(retiredArt.lifecycle, "reference");
+  assert.equal(retiredArt.required, false);
+
+  const ackOk = await call("context_project_ack", {
+    id: projectId,
+    reason: "no_change",
+    explanation: "Verified current state",
+  });
+  assert.equal(ackOk.isError, undefined);
+
+  // 9. Knowledge + context_link require approval_evidence and succeed with it
+  const kbDenied = await call("context_knowledge", {
+    action: "create",
+    key: "kb-1",
+    fields: {
+      title: "MCP Notes",
+      summary: "How MCP works",
+      scope: "All hosts",
+      explanation: "Stdio JSON-RPC",
+    },
+  });
+  assert.equal(kbDenied.isError, true);
+
+  const kbOk = await call("context_knowledge", {
+    action: "create",
+    key: "kb-1",
+    approval_evidence: "User explicitly asked to save MCP architecture knowledge",
+    fields: {
+      title: "MCP Notes",
+      summary: "How MCP works",
+      scope: "All hosts",
+      explanation: "Stdio JSON-RPC",
+    },
+  });
+  assert.equal(kbOk.isError, undefined);
+  const kbId = kbOk.structuredContent.id;
+  assert.ok(kbId);
+
+  const linked = await call("context_link", {
+    action: "link",
+    from: { kind: "project", id: projectId },
+    to: { kind: "knowledge", id: kbId },
+    relation: "uses",
+    reason: "References MCP architecture notes",
+    key: "link-1",
+    approval_evidence: "User explicitly asked to link project to MCP knowledge",
+  });
+  assert.equal(linked.isError, undefined);
+  const listedLinks = await call("context_link", {
+    action: "list",
+    endpoint: { kind: "project", id: projectId },
+  });
+  assert.equal(listedLinks.isError, undefined);
+  assert.equal(listedLinks.structuredContent.items.length, 1);
+
+  const found = await call("context", { action: "search", query: "Stdio JSON-RPC" });
+  assert.equal(found.structuredContent.results.length, 1);
+  assert.equal(found.structuredContent.results[0].kind, "knowledge");
+
+  // 8. Recap returns orientation bundle
+  const recap1 = await call("context_project_recap");
+  assert.equal(recap1.structuredContent.attached, true);
+  assert.equal(recap1.structuredContent.selected, projectId);
+
+  // 9. Detach succeeds after checkpoint/ack
+  const detached = await call("context", { action: "detach" });
+  assert.equal(detached.isError, undefined);
+  assert.equal(detached.structuredContent.detached, true);
+
+  // 10. Parallel conversation isolation via _session_id (as injected by Antigravity PreToolUse)
+  // + real Antigravity transcript.jsonl parsing in recap (excluding thinking & SYSTEM_MESSAGE)
+  const agyTranscript = join(scratch, "agy-transcript.jsonl");
+  writeFileSync(
+    agyTranscript,
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        status: "DONE",
+        created_at: "2026-11-26T18:11:46Z",
+        content:
+          "<USER_REQUEST>\nVerify parallel Antigravity sessions\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>",
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: "SYSTEM",
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "2026-11-26T18:11:47Z",
+        content: "SECRET_SYSTEM_REMINDER_MUST_NOT_APPEAR",
+      }),
+      JSON.stringify({
+        step_index: 2,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-26T18:11:48Z",
+        thinking: "SECRET_THINKING_MUST_NOT_APPEAR",
+        tool_calls: [{ name: "read_file", args: { Path: "README.md" } }],
+      }),
+      JSON.stringify({
+        step_index: 3,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-11-26T18:11:49Z",
+        content: "README contents ok",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-11-26T18:11:50Z",
+        thinking: "MORE_SECRET_THINKING",
+        content: "Verified Antigravity parallel session isolation.",
+      }),
+    ].join("\n") + "\n",
+  );
+  const { registerWorkspaceSession } = await import("../../src/adapters/mcp/session-store.ts");
+  process.env.CONTEXT_SESSION_DIR = sessions;
+  registerWorkspaceSession("conv-A", { cwd: scratch, transcriptPath: agyTranscript });
+  registerWorkspaceSession("conv-B", { cwd: scratch });
+
+  const projectB = (
+    await call("context_project", {
+      action: "create",
+      title: "Parallel Project B",
+      outcome: "Stay isolated from conv-A",
+      _session_id: "conv-B",
+    })
+  ).structuredContent.todo.id;
+
+  await call("context", { action: "attach", selector: projectId, _session_id: "conv-A" });
+  await call("context", { action: "attach", selector: projectB, _session_id: "conv-B" });
+
+  const statusA = await call("context", { action: "status", _session_id: "conv-A" });
+  const statusB = await call("context", { action: "status", _session_id: "conv-B" });
+  assert.equal(statusA.structuredContent.selected.id, projectId);
+  assert.equal(statusB.structuredContent.selected.id, projectB);
+
+  const recapA = await call("context_project_recap", { _session_id: "conv-A" });
+  assert.equal(recapA.structuredContent.selected, projectId);
+  assert.equal(recapA.structuredContent.session_evidence.transcript_available, true);
+  const excerpts = recapA.structuredContent.session_evidence.entries;
+  assert.equal(excerpts.length, 4);
+  assert.equal(excerpts[0].kind, "user");
+  assert.equal(excerpts[0].excerpt, "Verify parallel Antigravity sessions");
+  assert.equal(excerpts[1].kind, "assistant_tool_call");
+  assert.deepEqual(excerpts[1].tool_calls, ["read_file"]);
+  assert.equal(excerpts[2].kind, "tool_result");
+  assert.equal(excerpts[3].kind, "assistant");
+  assert.equal(excerpts[3].excerpt, "Verified Antigravity parallel session isolation.");
+  const serialized = JSON.stringify(excerpts);
+  assert.doesNotMatch(serialized, /SECRET_SYSTEM_REMINDER_MUST_NOT_APPEAR/);
+  assert.doesNotMatch(serialized, /SECRET_THINKING_MUST_NOT_APPEAR/);
+  assert.doesNotMatch(serialized, /MORE_SECRET_THINKING/);
+
+  // 11. Cross-host isolation: generic MCP (CONTEXT_HOST=mcp) sharing session dir & cwd
+  // must NOT inherit Antigravity's workspace pointer or change identity when pointers update.
+  const genericEnv = {
+    ...process.env,
+    CONTEXT_STORE_PATH: store,
+    CONTEXT_SESSION_DIR: sessions,
+    CONTEXT_HOST: "mcp",
+  };
+  delete genericEnv.CONTEXT_SESSION_ID;
+  const genericTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: [join(repoRoot, "src/adapters/mcp/server.ts")],
+    cwd: scratch,
+    env: genericEnv,
+  });
+  const genericClient = new Client({ name: "generic-mcp-client", version: "0.1.0" });
+  try {
+    await genericClient.connect(genericTransport);
+    const genericStatus1 = await genericClient.callTool({
+      name: "context",
+      arguments: { action: "status" },
+    });
+    assert.equal(genericStatus1.structuredContent.selected, null);
+    const genericRecap = await genericClient.callTool({
+      name: "context_project_recap",
+      arguments: {},
+    });
+    assert.equal(genericRecap.structuredContent.attached, false);
+    // Attach a distinct project inside the generic MCP process, then update Antigravity workspace pointer;
+    // generic MCP must retain its own attachment rather than following Antigravity's pointer.
+    const genericAttached = await genericClient.callTool({
+      name: "context",
+      arguments: { action: "attach", selector: projectB },
+    });
+    assert.equal(genericAttached.structuredContent.selected, projectB);
+    registerWorkspaceSession("conv-C", { cwd: scratch, transcriptPath: agyTranscript });
+    const genericStatus2 = await genericClient.callTool({
+      name: "context",
+      arguments: { action: "status" },
+    });
+    assert.equal(genericStatus2.structuredContent.selected.id, projectB);
+  } finally {
+    await genericClient.close().catch(() => {});
+  }
+
+  console.log(
+    "PASS: Stdio MCP server integration tests (all 11 tools invoked, schema validation, anchored edits, parallel _session_id isolation, cross-host MCP isolation, AGY transcript recap)",
+  );
+} finally {
+  await client.close().catch(() => {});
+  rmSync(scratch, { recursive: true, force: true });
+}

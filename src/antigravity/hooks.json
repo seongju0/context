@@ -1,0 +1,42 @@
+{
+  "context-lifecycle": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/run-node.sh ./hooks/session-start.ts",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/run-node.sh ./hooks/pre-invocation.ts",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/run-node.sh ./hooks/pre-tool-use.ts",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/run-node.sh ./hooks/post-tool-use.ts",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "name": "context",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Durable project memory, artifacts, and reusable knowledge for Pi, Antigravity, and MCP hosts.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "bin": {
+    "context-mcp": "./src/adapters/mcp/server.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./src/adapters/pi/index.ts"
+    ]
+  },
+  "exports": {
+    "./core": "./src/core/index.ts",
+    "./pi": "./src/adapters/pi/index.ts",
+    "./pi/delegation": "./src/adapters/pi/delegation.ts",
+    "./pi/reader": "./src/adapters/pi/reader.ts",
+    "./mcp": "./src/adapters/mcp/server.ts"
+  },
+  "scripts": {
+    "test": "node scripts/test.mjs",
+    "test:core": "node scripts/test.mjs --core",
+    "test:mcp": "node scripts/test.mjs --mcp",
+    "test:pi": "node scripts/test.mjs --pi",
+    "lint": "oxlint src tests scripts",
+    "format": "oxfmt src tests scripts",
+    "format:check": "oxfmt --check src tests scripts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run lint && npm run format:check && npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "typescript": "^7.0.2"
+  }
+}

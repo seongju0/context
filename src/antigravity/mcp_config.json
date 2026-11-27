@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "context": {
+      "command": "./bin/start-mcp.sh",
+      "args": [],
+      "env": {
+        "CONTEXT_HOST": "antigravity"
+      }
+    }
+  }
+}
