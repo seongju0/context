@@ -35,6 +35,8 @@ flowchart TD
 | `context_operations`                        | `(session_id, key)` digest + result cache for idempotent mutation retries |
 | `store_metadata`                            | Schema/application/origin/fingerprint markers                             |
 
+Historical JSON roots and schema1 databases are no longer imported or upgraded. Existing schema2 stores retain their archive bytes and migrated provenance. Unsupported roots and incomplete-cutover markers are rejected rather than initialized as empty stores. Use `CONTEXT_STORE_PATH` for configuration; `PI_TODO_PATH` is no longer read.
+
 ## DDD Folder Structure & Module Ownership
 
 ```text
@@ -43,8 +45,7 @@ src/core/
 ├── knowledge/     # Bounded context: Independently versioned Reusable Knowledge Library
 ├── links/         # Bounded context: Cross-entity Associations & Required References
 ├── discovery/     # Cross-context read-only facade (`context` list / search / read)
-├── shared/        # Infrastructure & contracts (SQLite DB, operations, paging, schemas, receipts, guidance)
-└── cli/           # Frozen Schema 1 decoders + explicit `sqlite-upgrade.ts` & `migration.ts` CLIs
+└── shared/        # Infrastructure & contracts (SQLite DB, operations, paging, schemas, receipts, guidance)
 ```
 
 | Folder / Module              | Responsibility                                                                                                                      |
@@ -68,4 +69,3 @@ src/core/
 | `shared/schemas.ts`          | Shared JSON Schemas (`toolSchemas`), `mcpToolNames`, and runtime `validateSchema`                                                   |
 | `shared/receipts.ts`         | Shared compact tool receipts (`checkpointReceipt`, `tightenReceipt`, `artifactUpsertReceipt`) & link enrichment                     |
 | `shared/guidance.ts`         | Host-parameterized brief guidance (`pi` vs `antigravity`/`mcp`) and shared `recapFormat`                                            |
-| `cli/`                       | Frozen Schema 1 decoders + explicit `sqlite-upgrade.ts` and `migration.ts` CLIs                                                     |

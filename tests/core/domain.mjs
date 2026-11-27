@@ -1,62 +1,35 @@
-// Actual domain + child-Node CLI proof. All state is synthetic and private before any source import.
+// Actual schema2/Project3 domain proof. All state is synthetic and private before any source import.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  statSync,
-  existsSync,
-  rmSync,
-  symlinkSync,
-} from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 const scratch = mkdtempSync(join(tmpdir(), "pi-context-domain-"));
-const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 Object.assign(process.env, {
   HOME: join(scratch, "home"),
   CONTEXT_STORE_PATH: join(scratch, "unused"),
 });
 mkdirSync(process.env.HOME);
 const { DatabaseSync } = await import("node:sqlite");
-const legacy = await import("../../src/core/cli/legacy-database.ts");
-const oldState = await import("../../src/core/cli/legacy-state.ts");
+const state = await import("../../src/core/projects/state.ts");
 const database = await import("../../src/core/shared/database.ts");
 const storage = await import("../../src/core/projects/storage.ts");
 const artifacts = await import("../../src/core/projects/artifacts.ts");
 const links = await import("../../src/core/links/links.ts");
 const session = await import("../../src/core/projects/session.ts");
-const upgrade = await import("../../src/core/cli/sqlite-upgrade.ts");
 const knowledge = await import("../../src/core/projects/project-search.ts");
 const records = await import("../../src/core/projects/records.ts");
 const authority = {
   session_id: "synthetic-session",
   approval_evidence: "Synthetic test scoped maintenance request",
 };
-function cli(module, args, ok = true) {
-  const result = spawnSync(process.execPath, [join(repoRoot, "src/core/cli", module), ...args], {
-    cwd: scratch,
-    env: process.env,
-    encoding: "utf8",
-  });
-  if (ok) {
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout);
-  }
-  assert.notEqual(result.status, 0, result.stdout);
-  return result.stderr;
-}
 function fixture(name) {
   const root = join(scratch, name);
   mkdirSync(root);
-  const parent = oldState.createTodo("project", "Synthetic parent", "Legacy goal");
-  const child = oldState.createTodo("simple", "Synthetic child", "Child goal");
-  const sibling = oldState.createTodo("simple", "Synthetic sibling", "Sibling goal");
-  const external = oldState.createTodo("simple", "Synthetic external", "Other goal");
+  const parent = state.createTodo("project", "Synthetic parent", "Legacy goal");
+  const child = state.createTodo("simple", "Synthetic child", "Child goal");
+  const sibling = state.createTodo("simple", "Synthetic sibling", "Sibling goal");
+  const external = state.createTodo("simple", "Synthetic external", "Other goal");
   sibling.depends_on = [child.id];
   child.revision = 7;
   child.current_state.evidence = [{ id: randomUUID(), text: "evidence exact text" }];
@@ -94,9 +67,51 @@ function fixture(name) {
   const bytes = Buffer.from([0x00, 0xff, 0x41, 0x0a]);
   const db = new DatabaseSync(join(root, "context.sqlite"));
   db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE");
-  legacy.initialize(db, "synthetic-origin", "old-fingerprint");
-  for (const [todo, placement] of [[parent], [child, parent.id], [sibling, parent.id], [external]])
-    legacy.insertOwner(db, todo, placement);
+  database.initialize(db, "synthetic-origin", "old-fingerprint");
+  // Already-migrated schema2 data: read-only provenance and explicit one-hop references.
+  parent.legacy = { type: "project" };
+  for (const project of [child, sibling]) {
+    project.legacy = { type: "simple", parent_id: parent.id };
+    project.context_refs.push({
+      id: randomUUID(),
+      kind: "project-grounding",
+      source_project_id: parent.id,
+      reason: "Former parent working context",
+      origin: { type: "schema1-parent", parent_id: parent.id },
+    });
+    links.insertLink(db, {
+      id: randomUUID(),
+      revision: 1,
+      from_kind: "project",
+      from_id: project.id,
+      to_kind: "project",
+      to_id: parent.id,
+      relation: "contributes-to",
+      reason: "Former parent association",
+      active: true,
+      created_at: project.created_at,
+      updated_at: project.updated_at,
+      origin: { type: "schema1-parent", parent_id: parent.id },
+    });
+  }
+  for (const [project, artifact] of [
+    [parent, wide],
+    [child, scoped],
+    [child, wide],
+    [sibling, wide],
+  ]) {
+    project.context_refs.push({
+      id: randomUUID(),
+      kind: "artifact",
+      source_owner_id: parent.id,
+      artifact_id: artifact.id,
+      follow: "current",
+      requirement: "source",
+      reason: "Materialized legacy artifact audience",
+      origin: { type: "schema1-artifact", owner_id: parent.id },
+    });
+  }
+  for (const project of [parent, child, sibling, external]) database.insertOwner(db, project);
   for (const [version, body] of [
     [scoped.path, Buffer.from("child required body\n")],
     [wide.path, Buffer.from("wide required body\n")],
@@ -109,7 +124,7 @@ function fixture(name) {
     bytes,
   );
   db.exec("COMMIT");
-  // Keep the connection open: WAL-resident writes must be included by backup().
+  // Keep the connection open to exercise committed WAL reads and transactional rollback.
   return { root, db, parent, child, sibling, external, scoped, wide, historical, bytes };
 }
 function definitions(db) {
@@ -118,7 +133,12 @@ function definitions(db) {
     .all();
 }
 function snapshot(db) {
-  return upgrade.logicalFingerprint(db);
+  return JSON.stringify(
+    db
+      .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+      .all()
+      .map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all()]),
+  );
 }
 try {
   // Existing-only reads never initialize a root/schema and SQLite enforces read-only access.
@@ -189,142 +209,21 @@ try {
     /abort/i,
   );
   wal.close();
-  const f = fixture("legacy");
-  const original = snapshot(f.db);
-  await assert.rejects(storage.list(f.root), /explicit sqlite-upgrade/);
-  assert.equal(snapshot(f.db), original);
-  assert.equal(cli("sqlite-upgrade.ts", ["inspect", "--root", f.root]).schema, 1);
-  assert.match(
-    cli("sqlite-upgrade.ts", ["inspect", "--root", f.root, "--backup", "no"], false),
-    /Unknown/,
-  );
-  const insideBackup = join(f.root, "..backup", "preimage.sqlite");
-  assert.match(
-    cli(
-      "sqlite-upgrade.ts",
-      ["apply", "--root", f.root, "--backup", insideBackup, "--apply"],
-      false,
-    ),
-    /outside root/,
-  );
-  assert(!existsSync(dirname(insideBackup)), "rejected backup reserves no output inside root");
-  const insideWorkspace = join(f.root, "..workspace");
-  assert.match(
-    cli("sqlite-upgrade.ts", ["rehearse", "--root", f.root, "--workspace", insideWorkspace], false),
-    /outside root/,
-  );
-  assert(!existsSync(insideWorkspace), "rejected rehearsal reserves no workspace inside root");
-  assert.equal(snapshot(f.db), original, "rejected paths leave source unchanged");
-  const rehearsal = cli("sqlite-upgrade.ts", [
-    "rehearse",
-    "--root",
-    f.root,
-    "--workspace",
-    join(scratch, "rehearsal"),
-  ]);
-  assert.equal(snapshot(f.db), original, "rehearsal did not alter source logical rows");
-  const preserved = new DatabaseSync(rehearsal.backup);
-  legacy.validateDatabase(preserved);
-  assert.equal(snapshot(preserved), original);
-  preserved.close();
-  const backup = join(scratch, "backup", "preimage.sqlite");
-  const applied = cli("sqlite-upgrade.ts", [
-    "apply",
-    "--root",
-    f.root,
-    "--backup",
-    backup,
-    "--apply",
-  ]);
-  assert.equal(applied.status, "upgraded");
-  assert.equal(statSync(backup).mode & 0o777, 0o600);
-  const preimage = new DatabaseSync(backup);
-  legacy.validateDatabase(preimage);
-  assert.equal(snapshot(preimage), original);
-  preimage.close();
+  const f = fixture("current");
+  const before = snapshot(f.db);
   const rows = await storage.list(f.root);
   assert.equal(rows.length, 4);
-  const mappingDb = new DatabaseSync(backup);
-  const mapped = upgrade.normalizeLegacy(legacy.readRows(mappingDb, ""));
-  mappingDb.close();
-  assert.deepEqual(
-    rows.map((r) => r.todo),
-    [...mapped.projects].sort((a, b) => a.id.localeCompare(b.id)),
-  );
-  for (const original of [f.parent, f.child, f.sibling, f.external]) {
-    const { version: oldVersion, type: oldType, ...oldCore } = original;
-    const {
-      version,
-      type,
-      context_refs,
-      legacy: provenance,
-      ...core
-    } = rows.find((row) => row.todo.id === original.id).todo;
-    assert.deepEqual(
-      core,
-      oldCore,
-      "owner IDs, revisions, times, ordered content, evidence/retry IDs and all old catalog metadata survive unchanged",
-    );
-    assert.equal(provenance.type, oldType);
-  }
-  const rehearsalRows = await storage.list(rehearsal.root);
-  assert.deepEqual(
-    rehearsalRows.map((row) => row.todo),
-    rows.map((row) => row.todo),
-    "rehearsal/apply materialize exactly the same deterministic references",
-  );
-  const migratedLinks = links.listLinks(f.root, {
-    endpoint: { kind: "project", id: f.parent.id },
-    direction: "incoming",
-  }).items;
-  assert.deepEqual(
-    migratedLinks.map((link) => link.from_id).sort(),
-    [f.child.id, f.sibling.id].sort(),
-  );
-  assert(
-    migratedLinks.every((link) => link.relation === "contributes-to" && link.to_id === f.parent.id),
-  );
-  assert(rows.every((r) => !r.parent_id && r.todo.version === 3 && r.todo.type === "project"));
-  assert.equal(
-    f.db.prepare("SELECT value FROM store_metadata WHERE key='origin'").get().value,
-    "synthetic-origin",
-  );
-  assert.equal(f.db.prepare("SELECT count(*) n FROM knowledge_entries").get().n, 0);
-  assert.deepEqual(
-    Buffer.from(
-      f.db
-        .prepare("SELECT body FROM artifact_revisions WHERE owner_id=? AND version=?")
-        .get(f.parent.id, f.historical).body,
-    ),
-    Buffer.from("old committed body\n"),
-  );
-  assert.deepEqual(
-    Buffer.from(f.db.prepare("SELECT body FROM retained_legacy_files").get().body),
-    f.bytes,
-  );
-  const parentBundle = await session.resumeBundle(f.root, f.parent.id);
+  assert.deepEqual(rows.find((row) => row.todo.id === f.child.id).todo.legacy, {
+    type: "simple",
+    parent_id: f.parent.id,
+  });
   const childBundle = await session.resumeBundle(f.root, f.child.id);
-  const siblingBundle = await session.resumeBundle(f.root, f.sibling.id);
-  assert.deepEqual(
-    parentBundle.required_artifacts.map((a) => a.artifact_id),
-    [f.wide.id],
-  );
   assert.deepEqual(
     childBundle.required_artifacts.map((a) => a.artifact_id),
     [f.scoped.id, f.wide.id],
   );
-  assert.deepEqual(
-    siblingBundle.required_artifacts.map((a) => a.artifact_id),
-    [f.wide.id],
-  );
-  assert.equal(childBundle.context_model, 2);
   assert.equal(childBundle.grounding[0].source_owner_id, f.parent.id);
-  assert(!("artifacts" in childBundle.grounding[0].context));
-  assert(
-    childBundle.required_artifacts.every(
-      (a) => a.read.id === f.parent.id && a.read.expected_version === a.version,
-    ),
-  );
+  assert(childBundle.required_artifacts.every((a) => a.read.expected_version === a.version));
   assert.equal(
     (
       await records.readRecordPage(f.root, {
@@ -336,26 +235,14 @@ try {
     ).body,
     "evidence exact text",
   );
-  const restart = cli("sqlite-upgrade.ts", [
-    "apply",
-    "--root",
-    f.root,
-    "--backup",
-    join(scratch, "should-not-exist"),
-    "--apply",
-  ]);
-  assert.equal(restart.status, "already_upgraded");
-  assert(!existsSync(join(scratch, "should-not-exist")));
-  assert.throws(() => legacy.validateDatabase(f.db), /Unsupported/);
+  assert.deepEqual(
+    Buffer.from(f.db.prepare("SELECT body FROM retained_legacy_files").get().body),
+    f.bytes,
+  );
+  assert.equal(snapshot(f.db), before, "reads preserve archive, provenance, history and metadata");
   const fresh = join(scratch, "fresh");
   await storage.create(fresh, "simple", "Independent", "Goal");
-  database.withRead(fresh, (db) =>
-    assert.deepEqual(
-      definitions(f.db),
-      definitions(db),
-      "fresh/upgraded sqlite_schema SQL is byte-identical",
-    ),
-  );
+  database.withRead(fresh, (db) => assert.deepEqual(definitions(f.db), definitions(db)));
   // Global DAG, transitive completion and no association status effects.
   await assert.rejects(
     storage.create(f.root, "simple", "Rejected nested", "Goal", f.parent.id),
@@ -868,167 +755,8 @@ try {
     .prepare("INSERT INTO artifact_revisions VALUES(?,?,?)")
     .run(f.parent.id, wideCurrentPath, Buffer.from("Updated current source body\n"));
   f.db.close();
-  // Refusals, locked-source freshness and rollback before COMMIT on real SQLite.
-  const failure = fixture("failure");
-  const failureBefore = snapshot(failure.db);
-  const existing = join(scratch, "existing.sqlite");
-  writeFileSync(existing, "do not overwrite");
-  assert.match(
-    cli(
-      "sqlite-upgrade.ts",
-      ["apply", "--root", failure.root, "--backup", existing, "--apply"],
-      false,
-    ),
-    /EEXIST/,
-  );
-  assert.equal(readFileSync(existing, "utf8"), "do not overwrite");
-  assert.match(
-    cli(
-      "sqlite-upgrade.ts",
-      ["apply", "--root", failure.root, "--backup", join(failure.root, "backup.sqlite"), "--apply"],
-      false,
-    ),
-    /outside/,
-  );
-  assert.throws(
-    () => upgrade.upgradeSchema1InTransaction(failure.db),
-    /existing write transaction/,
-  );
-  failure.db.exec("BEGIN IMMEDIATE");
-  assert.throws(() => upgrade.upgradeSchema1InTransaction(failure.db), /foreign_keys disabled/);
-  failure.db.exec("ROLLBACK");
-  await assert.rejects(
-    upgrade.apply(failure.root, join(scratch, "rollback.sqlite"), true, {
-      beforeCommit: (db) => {
-        database.validateDatabase(db);
-        assert.equal(database.readRows(db, failure.root).length, 4);
-        throw new Error("synthetic cancel before commit");
-      },
-    }),
-    /synthetic cancel/,
-  );
-  assert.equal(snapshot(failure.db), failureBefore);
-  legacy.validateDatabase(failure.db);
-  legacy.readRows(failure.db, failure.root);
-  await assert.rejects(
-    upgrade.apply(failure.root, join(scratch, "stale.sqlite"), true, {
-      afterBackup: () => {
-        failure.db
-          .prepare(
-            "UPDATE owners SET document=json_set(document,'$.title','Changed after backup') WHERE id=?",
-          )
-          .run(failure.parent.id);
-      },
-    }),
-    /Source changed/,
-  );
-  legacy.validateDatabase(failure.db);
-  const changed = snapshot(failure.db);
-  failure.db.exec("BEGIN IMMEDIATE");
-  assert.match(
-    cli(
-      "sqlite-upgrade.ts",
-      ["apply", "--root", failure.root, "--backup", join(scratch, "busy.sqlite"), "--apply"],
-      false,
-    ),
-    /locked|busy/,
-  );
-  failure.db.exec("ROLLBACK");
-  assert.equal(snapshot(failure.db), changed);
-  const unknown = join(scratch, "unknown");
-  mkdirSync(unknown);
-  const unknownDb = new DatabaseSync(join(unknown, "context.sqlite"));
-  unknownDb.exec("PRAGMA user_version=99");
-  unknownDb.close();
-  const unknownBackup = join(scratch, "unknown-backup");
-  assert.match(
-    cli(
-      "sqlite-upgrade.ts",
-      ["apply", "--root", unknown, "--backup", unknownBackup, "--apply"],
-      false,
-    ),
-    /Unsupported/,
-  );
-  assert(!existsSync(unknownBackup));
-  failure.db.close();
-  // JSON importer composes the exact same core on a private schema1 candidate.
-  const jsonFixture = fixture("json-fixture");
-  jsonFixture.db.close();
-  const jsonRoot = join(scratch, "json-source");
-  mkdirSync(jsonRoot);
-  for (const [todo, parent] of [
-    [jsonFixture.parent],
-    [jsonFixture.child, jsonFixture.parent.id],
-    [jsonFixture.sibling, jsonFixture.parent.id],
-    [jsonFixture.external],
-  ]) {
-    const dir = parent ? join(jsonRoot, parent, "todos", todo.id) : join(jsonRoot, todo.id);
-    const document =
-      todo.id === jsonFixture.child.id
-        ? {
-            ...todo,
-            version: 1,
-            current_state: { evidence: todo.current_state.evidence.map((row) => row.text) },
-          }
-        : todo;
-    mkdirSync(join(dir, "artifacts"), { recursive: true });
-    writeFileSync(join(dir, "todo.json"), JSON.stringify(document));
-    for (const artifact of todo.artifacts)
-      writeFileSync(
-        join(dir, artifact.path),
-        artifact.id === jsonFixture.scoped.id ? "child required body\n" : "wide required body\n",
-      );
-    if (todo.id === jsonFixture.parent.id)
-      writeFileSync(join(dir, "artifacts", "unknown.bin"), jsonFixture.bytes);
-  }
-  const jsonBefore = readFileSync(join(jsonRoot, jsonFixture.parent.id, "todo.json"));
-  const insideJsonWorkspace = join(jsonRoot, "..workspace");
-  assert.match(
-    cli(
-      "migration.ts",
-      ["rehearse", "--source", jsonRoot, "--workspace", insideJsonWorkspace],
-      false,
-    ),
-    /outside source/,
-  );
-  assert(
-    !existsSync(insideJsonWorkspace),
-    "rejected JSON rehearsal creates no workspace, copies or reports",
-  );
-  assert(!existsSync(join(jsonRoot, "context.sqlite")));
-  assert(!existsSync(join(jsonRoot, ".write-lock")));
-  assert.deepEqual(readFileSync(join(jsonRoot, jsonFixture.parent.id, "todo.json")), jsonBefore);
-  const jsonRehearse = cli("migration.ts", [
-    "rehearse",
-    "--source",
-    jsonRoot,
-    "--workspace",
-    join(scratch, "json-rehearse"),
-  ]);
-  assert.equal(jsonRehearse.owners, 4);
-  assert(!existsSync(join(jsonRoot, "context.sqlite")));
-  const jsonCutover = cli("migration.ts", [
-    "cutover",
-    "--source",
-    jsonRoot,
-    "--workspace",
-    join(scratch, "json-cutover"),
-    "--apply",
-  ]);
-  assert.equal(jsonCutover.published, true);
-  assert(existsSync(join(jsonRoot, ".write-lock")));
-  assert.deepEqual(readFileSync(join(jsonRoot, jsonFixture.parent.id, "todo.json")), jsonBefore);
-  assert.equal(
-    (await session.resumeBundle(jsonRoot, jsonFixture.child.id)).required_artifacts.length,
-    2,
-  );
-  database.withRead(jsonRoot, (db) =>
-    database.withRead(fresh, (freshDb) => assert.deepEqual(definitions(db), definitions(freshDb))),
-  );
-  cli("migration.ts", ["verify", "--root", jsonRoot]);
-  cli("sqlite-upgrade.ts", ["verify", "--root", jsonRoot]);
   console.log(
-    "PASS: Project3/schema2 real domain, SQLite upgrade CLI, backup/freshness/rollback, direct scope and JSON importer",
+    "PASS: Project3/schema2 domain, existing-only reads, archive/provenance, DAG, direct scope, replay and rollback",
   );
 } finally {
   rmSync(scratch, { recursive: true, force: true });

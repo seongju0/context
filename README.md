@@ -58,34 +58,42 @@ Context stores durable understanding; each harness keeps ownership of execution 
 
 ## Quick Start
 
+Set `CONTEXT_ROOT` to your checkout's absolute path, for example:
+
+```sh
+export CONTEXT_ROOT="$HOME/code/context"
+```
+
+All integrations need the intact checkout layout.
+
 ### Antigravity (Desktop, CLI, IDE)
 Register the intact checkout (do **not** copy `src/antigravity` in isolation — its launcher and hooks import `../../adapters/mcp/` and `../../core/`):
 
 ```sh
 # Symlink into global plugins directory:
-ln -s /Users/seongjulee/Mine/context/src/antigravity ~/.gemini/config/plugins/context
+ln -s "$CONTEXT_ROOT/src/antigravity" ~/.gemini/config/plugins/context
 ```
 Or declare it in `~/.gemini/config/plugins.json`:
 ```json
-{ "entries": [{ "path": "/Users/seongjulee/Mine/context/src/antigravity" }] }
+{ "entries": [{ "path": "/absolute/path/to/context/src/antigravity" }] }
 ```
 
 ### Pi
 ```sh
 # Try in one session:
-pi -e /Users/seongjulee/Mine/context/src/adapters/pi/index.ts
+pi -e "$CONTEXT_ROOT/src/adapters/pi/index.ts"
 
 # Symlink adapter dir (exposes index.ts, delegation.ts, reader.ts):
-ln -s /Users/seongjulee/Mine/context/src/adapters/pi ~/.pi/agent/extensions/context
+ln -s "$CONTEXT_ROOT/src/adapters/pi" ~/.pi/agent/extensions/context
 
 # Or symlink repo root (discovered via package.json pi.extensions):
-ln -s /Users/seongjulee/Mine/context ~/.pi/agent/extensions/context
+ln -s "$CONTEXT_ROOT" ~/.pi/agent/extensions/context
 ```
 *(Session-local `task` / `/task` is decoupled from this package.)*
 
 ### Generic MCP Host
 ```sh
-node /Users/seongjulee/Mine/context/src/adapters/mcp/server.ts
+node "$CONTEXT_ROOT/src/adapters/mcp/server.ts"
 ```
 
 ## Environment Variables

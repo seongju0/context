@@ -50,14 +50,14 @@ sequenceDiagram
 ```text
 Parent (Pi)                               Child Subagent (isolated Pi RPC)
   prepareArtifactDelegation(grants)  ──►  scopedArtifactReader(delegation)
-  (delegation.ts → core/delegation)       (reader.ts → ONLY context_project_artifact read)
+  (delegation.ts → core/projects/delegation)       (reader.ts → ONLY context_project_artifact read)
                                           └─ readOnly SQLite, fixed UUIDs + expected_version
 ```
 
 `src/adapters/pi/` exposes the stable three-file public surface expected by Pi and `subagent`:
 
 - `index.ts` — Pi extension entry (`registerContext(pi)`)
-- `delegation.ts` — re-export of `src/core/delegation.ts`
+- `delegation.ts` — re-export of `src/core/projects/delegation.ts`
 - `reader.ts` — `scopedArtifactReader(delegation)` extension factory
 
 ## Module Ownership
@@ -73,5 +73,5 @@ Parent (Pi)                               Child Subagent (isolated Pi RPC)
 | `linear.ts`       | Optional cross-tool Linear MCP sync (`ctx.executeTool("linear__*")`) + interactive write confirmation         |
 | `render.ts`       | Pi TUI custom result cards for `context_project` and `context_project_checkpoint`                             |
 | `status-style.ts` | Shared TUI status badges, label sanitization (`cleanLabel`), and card container                               |
-| `delegation.ts`   | Public re-export of `src/core/delegation.ts` for adjacent Pi consumers                                        |
+| `delegation.ts`   | Public re-export of `src/core/projects/delegation.ts` for adjacent Pi consumers                               |
 | `reader.ts`       | Minimal read-only Pi extension factory for parent-assigned artifact grants                                    |

@@ -157,8 +157,8 @@ function derivedId(...parts: Array<string | number>): string {
   const hex = createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 32);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-export function evidenceId(todoId: string, baseRevision: number, addOrdinal: number): string {
-  return derivedId(todoId, "evidence", baseRevision, addOrdinal);
+export function evidenceId(projectId: string, baseRevision: number, addOrdinal: number): string {
+  return derivedId(projectId, "evidence", baseRevision, addOrdinal);
 }
 export function rejectRetiredCurrentState(input: unknown) {
   if (input && typeof input === "object" && Object.hasOwn(input, "current_state"))
@@ -182,7 +182,7 @@ function validateEvidence(rows: unknown): asserts rows is Evidence[] {
 }
 export function validate(source: Todo): Todo {
   if (source.version !== 3)
-    throw new Error("Unsupported project model; explicit schema upgrade required");
+    throw new Error("Unsupported project model; historical inputs are retired");
   requireId(source.id);
   const todo = source;
   keys(todo, [

@@ -8,7 +8,6 @@ const scratch = mkdtempSync(join(tmpdir(), "pi-context-library-"));
 Object.assign(process.env, {
   HOME: join(scratch, "home"),
   PI_CODING_AGENT_DIR: join(scratch, "agent"),
-  PI_TODO_PATH: join(scratch, "unused"),
 });
 mkdirSync(process.env.HOME);
 mkdirSync(process.env.PI_CODING_AGENT_DIR);

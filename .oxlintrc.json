@@ -14,5 +14,5 @@
       }
     ]
   },
-  "ignorePatterns": ["node_modules", "src/core/cli/legacy*.ts", "tests/pi/projects.mjs", "tests/core/domain.mjs", "tests/core/library.mjs"]
+  "ignorePatterns": ["node_modules", "tests/pi/projects.mjs", "tests/core/domain.mjs", "tests/core/library.mjs"]
 }

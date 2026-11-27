@@ -1,5 +1,5 @@
 /**
- * Project store root resolution (`CONTEXT_STORE_PATH` -> `PI_TODO_PATH` -> `~/.local/share/context`)
+ * Project store root resolution (`CONTEXT_STORE_PATH` -> `~/.local/share/context`)
  * and transactional project CRUD (`create`, `list`, `locate`, `mutate`, `checkpoint`).
  */
 import { createHash } from "node:crypto";
@@ -32,7 +32,7 @@ import {
 /** directory is a deprecated legacy locator, not a physical document directory. */
 export type Located = { directory: string; todo: Todo; parent_id?: string };
 export function configuredRoot(): string {
-  const configured = process.env.CONTEXT_STORE_PATH?.trim() || process.env.PI_TODO_PATH?.trim();
+  const configured = process.env.CONTEXT_STORE_PATH?.trim();
   return resolve(configured || join(homedir(), ".local", "share", "context"));
 }
 export async function rootPath(root: string): Promise<string> {
@@ -81,15 +81,15 @@ export async function create(
         throw new Error(
           "Parent placement is retired; use context_link contributes-to or related associations",
         );
-      const todo = createTodo(type, title, outcome);
+      const project = createTodo(type, title, outcome);
       const rows = readRows(db, root);
       const parent_id = undefined;
-      todo.depends_on = depends_on;
-      validate(todo);
-      const item = { todo, parent_id, directory: locator(root, todo.id, parent_id) };
+      project.depends_on = depends_on;
+      validate(project);
+      const item = { todo: project, parent_id, directory: locator(root, project.id, parent_id) };
       rows.push(item);
       validateGraph(rows);
-      insertOwner(db, todo, parent_id);
+      insertOwner(db, project, parent_id);
       return effects(rows, item);
     },
     signal,

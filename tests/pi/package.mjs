@@ -91,7 +91,7 @@ try {
   const { saveArtifact } = await import(
     pathToFileURL(join(repoRoot, "src/core/projects/artifacts.ts")).href
   );
-  const explicitDb = join(scratch, "legacy-subagent", "todo.sqlite");
+  const explicitDb = join(scratch, "explicit-subagent", "custom.sqlite");
   process.env.CONTEXT_STORE_PATH = explicitDb;
   const owner = await create(
     explicitDb,

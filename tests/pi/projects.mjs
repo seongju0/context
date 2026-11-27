@@ -1,4 +1,4 @@
-// Run from the repository root: npm test. Direct: node agent/extensions/context/tests/test.mjs
+// Run from the repository root: npm test. Direct: node tests/pi/projects.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -18,16 +18,14 @@ import {
   move,
 } from "../../src/core/projects/storage.ts";
 import { DatabaseSync } from "node:sqlite";
-import { artifactBytes, withRead, withWrite } from "../../src/core/shared/database.ts";
-import { inspect, rehearse, cutover, verify } from "../../src/core/cli/migration.ts";
+import { artifactBytes, insertOwner, withRead, withWrite } from "../../src/core/shared/database.ts";
 import {
   applyChanges,
+  createTodo,
   evidenceId,
   needsApproval,
   validate,
 } from "../../src/core/projects/state.ts";
-import { createTodo, validate as validateLegacy } from "../../src/core/cli/legacy-state.ts";
-import { normalizeLegacy } from "../../src/core/cli/sqlite-upgrade.ts";
 import { writeReference } from "../../src/core/links/links.ts";
 import {
   readArtifact,
@@ -83,9 +81,9 @@ themeModule.initTheme("dark", false);
 const { validateToolArguments } = await import(
   pathToFileURL(join(packageRoot, "node_modules/@earendil-works/pi-ai/dist/utils/validation.js"))
 );
-const oldRoot = process.env.PI_TODO_PATH;
+const oldRoot = process.env.CONTEXT_STORE_PATH;
 const oldAgentDir = process.env.PI_CODING_AGENT_DIR;
-process.env.PI_TODO_PATH = root;
+process.env.CONTEXT_STORE_PATH = root;
 process.env.PI_CODING_AGENT_DIR = scratch;
 
 function itemRoot(item) {
@@ -240,14 +238,13 @@ async function instance(
 }
 try {
   delete process.env.CONTEXT_STORE_PATH;
-  delete process.env.PI_TODO_PATH;
   assert.equal(configuredRoot(), join(homedir(), ".local", "share", "context"));
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
   assert.equal(configuredRoot(), root);
   // Real loader + reader + SQLite: only fixed artifact targets, no full Context registration.
   {
     const root = join(scratch, "reader-store");
-    process.env.PI_TODO_PATH = root;
+    process.env.CONTEXT_STORE_PATH = root;
     const readerOwner = await create(root, "project", "Reader owner", "Synthetic assigned sources");
     const readerOther = await create(root, "project", "Reader other", "Unrelated source");
     const readerMetadata = {
@@ -418,7 +415,7 @@ try {
   // Ordinary SDK caller -> pinned lines -> anchored transaction -> fresh readers/search.
   {
     const lineRoot = join(scratch, "line-store");
-    process.env.PI_TODO_PATH = lineRoot;
+    process.env.CONTEXT_STORE_PATH = lineRoot;
     const pi = await instance();
     const metadata = {
       title: "Local currentness",
@@ -728,7 +725,7 @@ try {
       .structuredContent;
     assert.equal(bodyBytes(item, item.todo.artifacts[0].path).toString(), "legacy normalized\n");
   }
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
   const project = await create(root, "project", "Rollout", "Complete the rollout");
   assert.deepEqual(project.todo.current_state, { evidence: [] });
   assert.equal("next_actions" in project.todo, false);
@@ -1188,7 +1185,7 @@ try {
 
   // Task memory survives a fresh session and removal of its temporary design source.
   const continuationRoot = join(scratch, "continuation-todos");
-  process.env.PI_TODO_PATH = continuationRoot;
+  process.env.CONTEXT_STORE_PATH = continuationRoot;
   const author = await instance();
   assert.deepEqual(await author.call("context_project", { action: "status" }), { selected: null });
   assert.deepEqual(author.stored, []);
@@ -1297,7 +1294,7 @@ try {
   // Recap joins live scoped memory to bounded native journal evidence without observing or saving it.
   {
     const root = join(scratch, "recap-todos");
-    process.env.PI_TODO_PATH = root;
+    process.env.CONTEXT_STORE_PATH = root;
     const recapProject = await create(
       root,
       "project",
@@ -1589,12 +1586,12 @@ try {
     await unattachedRecap.extension.commands.get("context").handler("recap", unattachedRecap.ctx);
     assert.match(unattachedRecap.warnings.at(-1), /No project attached/);
     assert.deepEqual(unattachedRecap.stored, []);
-    process.env.PI_TODO_PATH = continuationRoot;
+    process.env.CONTEXT_STORE_PATH = continuationRoot;
   }
 
   // Saved activity starts only its owner, never associated projects; reads/retries/terminal edits do not restart work.
   const activityRoot = join(scratch, "activity-todos");
-  process.env.PI_TODO_PATH = activityRoot;
+  process.env.CONTEXT_STORE_PATH = activityRoot;
   const activity = await instance([], true);
   const createdRaw = await activity.callRaw("context_project", {
     action: "create",
@@ -1832,7 +1829,7 @@ try {
     assert.equal(archived.todo.status, status);
     assert.deepEqual((await locate(activityRoot, parent.todo.id)).todo, terminalParent.todo);
   }
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
 
   // Flat title/goal discovery recalls a completed child, then explicitly loads its scoped context.
   const recallRoot = join(scratch, "recall-todos");
@@ -1891,7 +1888,7 @@ try {
   await checkpoint(recallRoot, mixed.todo.id, 1, { status: "canceled" }, "recall-canceled", "test");
   const recallRows = await list(recallRoot);
   const recallBytes = await Promise.all(recallRows.map((row) => savedJSON(row)));
-  process.env.PI_TODO_PATH = recallRoot;
+  process.env.CONTEXT_STORE_PATH = recallRoot;
   const recall = await instance();
   const recallQuery = { action: "search", query: "REFERRAL--Routing!" };
   const found = await recall.call("context_project", recallQuery);
@@ -1990,7 +1987,7 @@ try {
   assert.deepEqual(recallBundle.grounding, []);
   assert.equal(recallBundle.project.context.status, "done");
   assert.deepEqual(await list(recallRoot), recallRows);
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
 
   // Retired picker coverage maps to real chat discovery: lifecycle, Unicode,
   // completed-only stores, duplicate titles, direct attach, no browsing writes/UI.
@@ -2022,7 +2019,7 @@ try {
   );
   await create(chatRoot, "project", "Duplicate", "First responsibility");
   await create(chatRoot, "project", "Duplicate", "Different responsibility");
-  process.env.PI_TODO_PATH = chatRoot;
+  process.env.CONTEXT_STORE_PATH = chatRoot;
   const chat = await instance([], true);
   const beforeChat = await list(chatRoot);
   await chat.extension.commands.get("context").handler("", chat.ctx);
@@ -2058,7 +2055,7 @@ try {
   const completedRoot = join(scratch, "completed-only");
   const onlyClosed = await create(completedRoot, "project", "Closed only", "Retain the answer");
   await checkpoint(completedRoot, onlyClosed.todo.id, 1, { status: "done" }, "closed-only", "test");
-  process.env.PI_TODO_PATH = completedRoot;
+  process.env.CONTEXT_STORE_PATH = completedRoot;
   const completed = await instance();
   assert.ok(
     JSON.stringify(
@@ -2067,7 +2064,7 @@ try {
   );
   await completed.call("context", { action: "attach", selector: onlyClosed.todo.id });
   assert.equal((await locate(completedRoot, onlyClosed.todo.id)).todo.status, "done");
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
 
   // Linear adapter via mock nested MCP calls: read-only refresh, partial coverage, confirmed whole-issue writes and drift.
   let issue = {
@@ -4242,7 +4239,7 @@ try {
   await assert.rejects(set(b, { blockers: ["Not supported"] }, "legacy-write"), /unknown/);
   assert.equal((await locate(dependencyRoot, b.todo.id)).todo.revision, 1);
 
-  process.env.PI_TODO_PATH = dependencyRoot;
+  process.env.CONTEXT_STORE_PATH = dependencyRoot;
   const depsSession = await instance([], true);
   await depsSession.call("context_project", { action: "resume", selector: c.todo.id });
   const depsLoads = () =>
@@ -4365,17 +4362,19 @@ try {
   await set(aCanceled, { depends_on: [extraPrerequisite.todo.id] }, "expand-old-graph");
   await depsSession.emit("context", { messages: depsLoads() });
   assert.equal(depsSession.ctx.aborted, undefined);
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
 
-  // Legacy constraints survive read compatibility, with stable IDs, without changing canonical files on read.
+  // Existing schema2 migrated provenance stays readable; no historical decoder is involved.
   const legacy = createTodo("simple", "Legacy", "Preserve constraints");
-  legacy.version = 1;
   legacy.id = "11111111-1111-1111-1111-111111111111";
-  legacy.current_state.evidence = Array.from({ length: 30 }, (_, index) =>
-    index < 2
-      ? "Duplicate qualification: launch remains unverified"
-      : `Finding ${index}: owner identifiers are verbatim; deployment remains unverified`,
-  );
+  legacy.legacy = { type: "simple", parent_id: "ffffffff-ffff-ffff-ffff-ffffffffffff" };
+  legacy.current_state.evidence = Array.from({ length: 30 }, (_, index) => ({
+    id: evidenceId(legacy.id, 0, index),
+    text:
+      index < 2
+        ? "Duplicate qualification: launch remains unverified"
+        : `Finding ${index}: owner identifiers are verbatim; deployment remains unverified`,
+  }));
   legacy.references = ["pi-history:v1/synthetic-session/legacy-finding"];
   legacy.decisions = [
     {
@@ -4407,33 +4406,14 @@ try {
       applies_to: [],
     },
   ];
-  delete legacy.depends_on;
-  legacy.blockers = ["Obtain separate launch permission"];
-  legacy.status = "blocked";
-  const legacyDecoded = validateLegacy(legacy);
-  let migrated = normalizeLegacy(
-    [
-      { todo: legacyDecoded, parent_id: "ffffffff-ffff-ffff-ffff-ffffffffffff" },
-      { todo: createTodo("project", "Normalization source", "Fixture"), parent_id: undefined },
-    ].map((row, index) =>
-      index ? { ...row, todo: { ...row.todo, id: "ffffffff-ffff-ffff-ffff-ffffffffffff" } } : row,
-    ),
-  ).projects[0];
-  assert.deepEqual(migrated.depends_on, []);
-  assert.equal(migrated.status, "todo");
-  assert.equal("blockers" in migrated, false);
-  assert.ok(
-    migrated.open_questions.some(
-      (question) =>
-        question.text === legacy.blockers[0] &&
-        question.id === "7c2fc7e6-cb20-2ea3-be17-80ed89d24b70",
-    ),
-  ); // Published legacy-constraint identity remains byte-for-byte stable.
-  assert.deepEqual(validateLegacy(legacy), legacyDecoded);
+  legacy.open_questions = [
+    {
+      id: "7c2fc7e6-cb20-2ea3-be17-80ed89d24b70",
+      text: "Obtain separate launch permission",
+    },
+  ];
+  const migrated = structuredClone(legacy);
   assert.deepEqual(validate(migrated), migrated);
-  assert.throws(() => validate(legacy), /version|model|schema/i);
-  assert.equal(legacy.status, "blocked");
-  assert.ok(legacy.blockers);
   const legacyRoot = join(scratch, "legacy-todos");
   const legacyParentTodo = createTodo(
     "project",
@@ -4495,255 +4475,68 @@ try {
     at: legacyParent.todo.updated_at,
     base_revision: 1,
   };
-  await mkdir(join(legacyParent.directory, "artifacts"), { recursive: true });
   const inheritedBytes = Buffer.from("  # Byte-exact inherited design\n\n");
-  await writeFile(
-    join(legacyParent.directory, legacyParent.todo.artifacts[0].path),
-    inheritedBytes,
-  );
-  await writeFile(join(legacyParent.directory, "todo.json"), JSON.stringify(legacyParent.todo));
-  const legacyDirectory = join(legacyParent.directory, "todos", legacy.id);
-  await mkdir(join(legacyDirectory, "artifacts"), { recursive: true });
-  const legacyFile = join(legacyDirectory, "todo.json");
-  await writeFile(join(legacyDirectory, legacy.artifacts[0].path), "Preserved legacy document\n");
-  const legacyBytes = JSON.stringify(legacy);
-  await writeFile(legacyFile, legacyBytes);
+  const olderBytes = Buffer.from([0xff, 0x00, 0xc3, 0xa9, 0x0a]);
+  const orphanPath = `artifacts/${legacy.id}-2.md`;
   const legacyPeer = createTodo("simple", "Legacy dependent", "Keep peer edges");
   legacyPeer.depends_on = [legacy.id];
-  await mkdir(join(legacyParent.directory, "todos", legacyPeer.id));
-  await writeFile(
-    join(legacyParent.directory, "todos", legacyPeer.id, "todo.json"),
-    JSON.stringify(legacyPeer),
+  legacyParent.todo.legacy = { type: "project" };
+  legacy.context_refs.push(
+    {
+      id: createTodo("project", "Reference ID", "Fixture").id,
+      kind: "project-grounding",
+      source_project_id: legacyParent.todo.id,
+      reason: "Former parent working context",
+      origin: { type: "schema1-parent", parent_id: legacyParent.todo.id },
+    },
+    {
+      id: createTodo("project", "Reference ID", "Fixture").id,
+      kind: "artifact",
+      source_owner_id: legacyParent.todo.id,
+      artifact_id: inheritedId,
+      follow: "current",
+      requirement: "source",
+      reason: "Materialized legacy artifact audience",
+      origin: { type: "schema1-artifact", owner_id: legacyParent.todo.id },
+    },
   );
-  await mkdir(
-    join(
-      legacyParent.directory,
-      "todos",
-      `${createTodo("simple", "Unpublished child", "No").id}.creating`,
-    ),
-  );
-  await writeFile(
-    join(legacyParent.directory, "todos", "unpublished.tmp"),
-    "Unpublished child metadata",
-  );
-  const olderBytes = Buffer.from([0xff, 0x00, 0xc3, 0xa9, 0x0a]);
-  await writeFile(join(legacyDirectory, "artifacts", "unknown-older.md"), olderBytes);
-  await assert.rejects(list(legacyRoot), /migration required/);
-  const orphanPath = `artifacts/${legacy.id}-2.md`;
-  await writeFile(join(legacyDirectory, orphanPath), "Unknown interrupted next-version bytes\n");
-  await mkdir(join(legacyRoot, `${createTodo("simple", "Unpublished", "No").id}.creating`));
-  await writeFile(join(legacyDirectory, "todo.json.unpublished.tmp"), "unpublished");
-  const inspection = await inspect(legacyRoot, join(scratch, "legacy-inspect.json"));
-  const rehearsal = await rehearse(legacyRoot, join(scratch, "legacy-rehearsal"));
-  assert.equal(rehearsal.source_fingerprint, inspection.fingerprint);
-  assert.equal(await readFile(legacyFile, "utf8"), legacyBytes);
-  const nextDocument = await saveArtifact(join(scratch, "legacy-rehearsal", "root"), legacy.id, 1, {
-    ...metadata,
-    id: legacy.id,
-    applies_to: [],
-    required: false,
-    body: "Legitimate committed next version",
+  withWrite(legacyRoot, (db) => {
+    for (const project of [legacyParent.todo, legacy, legacyPeer]) insertOwner(db, project);
+    for (const [owner, version, bytes] of [
+      [legacyParent.todo.id, legacyParent.todo.artifacts[0].path, inheritedBytes],
+      [legacy.id, legacy.artifacts[0].path, Buffer.from("Preserved legacy document\n")],
+    ])
+      db.prepare("INSERT INTO artifact_revisions VALUES(?,?,?)").run(owner, version, bytes);
+    for (const [path, bytes] of [
+      ["artifacts/unknown-older.md", olderBytes],
+      [orphanPath, Buffer.from("Unknown interrupted next-version bytes\n")],
+    ])
+      db.prepare("INSERT INTO retained_legacy_files VALUES(?,?,?)").run(legacy.id, path, bytes);
   });
-  assert.equal(nextDocument.todo.artifacts[0].path, orphanPath); // Unknown-commit bytes have a separate key namespace.
-  assert.equal(
-    await readArtifact(join(scratch, "legacy-rehearsal", "root"), nextDocument, legacy.id),
-    "Legitimate committed next version\n",
-  );
-  assert.equal(
-    withRead(join(scratch, "legacy-rehearsal", "root"), (db) =>
-      Buffer.from(
-        db
-          .prepare("SELECT body FROM retained_legacy_files WHERE owner_id=? AND relative_path=?")
-          .get(legacy.id, orphanPath).body,
-      ).toString(),
-    ),
-    "Unknown interrupted next-version bytes\n",
-  );
-  await writeFile(join(legacyDirectory, "late-unpublished.tmp"), "Rehearsal is not authoritative");
-  const imported = await cutover(legacyRoot, join(scratch, "legacy-cutover"), true);
-  assert.notEqual(imported.source_fingerprint, rehearsal.source_fingerprint);
-  assert.equal(
-    await readFile(
-      join(imported.backup, legacyParent.todo.id, "todos", legacy.id, "late-unpublished.tmp"),
-      "utf8",
-    ),
-    "Rehearsal is not authoritative",
-  );
-  assert.equal(imported.published, true);
-  assert.equal((await stat(join(legacyRoot, "context.sqlite"))).mode & 0o777, 0o600);
-  assert.equal(await readFile(legacyFile, "utf8"), legacyBytes);
-  await assert.rejects(mkdir(join(legacyRoot, ".write-lock")), /EEXIST/);
-  assert.equal(
-    JSON.parse(await readFile(join(legacyRoot, ".write-lock", "owner.json"))).purpose,
-    "migrated-to-sqlite",
-  );
+  Object.assign(migrated, structuredClone(legacy));
   const legacyItem = await locate(legacyRoot, legacy.id);
-  const expectedLegacy = normalizeLegacy([
-    legacyParent,
-    ...[
-      { todo: legacyDecoded, parent_id: legacyParent.todo.id },
-      { todo: legacyPeer, parent_id: legacyParent.todo.id },
-    ].sort((a, b) => a.todo.id.localeCompare(b.todo.id)),
-  ]).projects;
-  migrated = expectedLegacy.find((todo) => todo.id === legacy.id);
   assert.deepEqual(legacyItem.todo, migrated);
-  assert.deepEqual(
-    (await locate(legacyRoot, legacyParent.todo.id)).todo,
-    expectedLegacy.find((todo) => todo.id === legacyParent.todo.id),
-  );
   assert.deepEqual(bodyBytes(legacyParent, legacyParent.todo.artifacts[0].path), inheritedBytes);
-  assert.deepEqual(
-    (await locate(legacyRoot, legacyPeer.id)).todo,
-    expectedLegacy.find((todo) => todo.id === legacyPeer.id),
-  );
-  assert.deepEqual(
-    (await list(legacyRoot)).map((row) => row.todo.id),
-    [legacyParent.todo.id, legacy.id, legacyPeer.id].sort(),
-  );
-  assert.deepEqual(
-    withRead(legacyRoot, (db) =>
-      Buffer.from(
-        db
-          .prepare("SELECT body FROM retained_legacy_files WHERE owner_id=? AND relative_path=?")
-          .get(legacy.id, "artifacts/unknown-older.md").body,
-      ),
-    ),
-    olderBytes,
-  );
   assert.deepEqual(
     await readKnown(legacyRoot, { ...legacyItem, directory: "/not/a/storage/path" }),
     legacyItem,
   );
-  assert.equal(
-    JSON.parse(
-      execFileSync(
-        process.execPath,
-        [join(directory, "../../core/cli/migration.ts"), "verify", "--root", legacyRoot],
-        { encoding: "utf8" },
-      ),
-    ).integrity,
-    "ok",
-  );
-  assert.equal(
+  const archiveBytes = () =>
     withRead(legacyRoot, (db) =>
-      Buffer.from(
-        db
-          .prepare("SELECT body FROM retained_legacy_files WHERE owner_id=? AND relative_path=?")
-          .get(legacy.id, orphanPath).body,
-      ).toString(),
-    ),
-    "Unknown interrupted next-version bytes\n",
-  );
-  // Migration stop conditions leave source untouched and never publish an empty-ready DB.
-  {
-    const stopped = join(scratch, "migration-stops");
-    await mkdir(stopped);
-    const bad = createTodo("simple", "Missing body", "Refuse activation");
-    bad.artifacts = [{ ...metadata, id: bad.id, path: `artifacts/${bad.id}-1.md`, applies_to: [] }];
-    delete bad.artifacts[0].body;
-    await mkdir(join(stopped, bad.id));
-    const badFile = join(stopped, bad.id, "todo.json");
-    await writeFile(badFile, JSON.stringify(bad));
-    const original = await readFile(badFile);
-    await assert.rejects(
-      inspect(stopped, join(scratch, "bad-inspect.json")),
-      /Missing current artifact/,
+      db
+        .prepare("SELECT relative_path,body FROM retained_legacy_files ORDER BY relative_path")
+        .all()
+        .map((row) => [row.relative_path, Buffer.from(row.body)]),
     );
-    await assert.rejects(rehearse(stopped, join(stopped, "nested-workspace")), /outside source/);
-    await assert.rejects(stat(join(stopped, "nested-workspace")), /ENOENT/);
-    await assert.rejects(cutover(stopped, join(scratch, "no-apply")), /--apply/);
-    await mkdir(join(stopped, ".write-lock"));
-    await assert.rejects(
-      cutover(stopped, join(scratch, "locked-cutover"), true),
-      /existing destination/,
-    );
-    await rm(join(stopped, ".write-lock"), { recursive: true });
-    await mkdir(join(stopped, ".todo-import-unresolved"));
-    await assert.rejects(
-      cutover(stopped, join(scratch, "staged-cutover"), true),
-      /Unresolved cutover/,
-    );
-    await rm(join(stopped, ".todo-import-unresolved"), { recursive: true });
-    await assert.rejects(
-      cutover(stopped, join(scratch, "failed-cutover"), true),
-      /published=false.*Missing current artifact/,
-    );
-    await assert.rejects(stat(join(stopped, "context.sqlite")), /ENOENT/);
-    assert.deepEqual(await readFile(badFile), original);
-    assert.equal(
-      JSON.parse(await readFile(join(scratch, "failed-cutover", "failure.json"))).published,
-      false,
-    );
-    await assert.rejects(mkdir(join(stopped, ".write-lock")), /EEXIST/);
-    // Explicit malformed, duplicate-placement, escape and symlink source fixtures.
-    const cases = [
-      [
-        "malformed",
-        async (root) => {
-          await mkdir(join(root, bad.id));
-          await writeFile(join(root, bad.id, "todo.json"), "{bad");
-        },
-        /Cannot read/,
-      ],
-      [
-        "symlink",
-        async (root) => {
-          await symlink(scratch, join(root, bad.id));
-        },
-        /Symlinks/,
-      ],
-      [
-        "escape",
-        async (root) => {
-          const todo = { ...bad, artifacts: [{ ...bad.artifacts[0], path: "../../escape.md" }] };
-          await mkdir(join(root, bad.id));
-          await writeFile(join(root, bad.id, "todo.json"), JSON.stringify(todo));
-        },
-        /Invalid artifact/,
-      ],
-      [
-        "duplicate",
-        async (root) => {
-          const parent = createTodo("project", "Parent", "Duplicate placement");
-          const simple = createTodo("simple", "Duplicate", "Refuse duplicate");
-          await mkdir(join(root, parent.id, "todos", simple.id), { recursive: true });
-          await mkdir(join(root, simple.id));
-          await writeFile(join(root, parent.id, "todo.json"), JSON.stringify(parent));
-          for (const path of [join(root, simple.id), join(root, parent.id, "todos", simple.id)])
-            await writeFile(join(path, "todo.json"), JSON.stringify(simple));
-        },
-        /Duplicate todo IDs/,
-      ],
-    ];
-    for (const [name, prepare, error] of cases) {
-      const root = join(scratch, `migration-${name}`);
-      await mkdir(root);
-      await prepare(root);
-      await assert.rejects(rehearse(root, join(scratch, `workspace-${name}`)), error);
-      await assert.rejects(stat(join(root, "context.sqlite")), /ENOENT/);
-    }
-    await assert.rejects(
-      cutover(legacyRoot, join(scratch, "existing-cutover"), true),
-      /existing destination/,
-    );
-    assert.equal((await verify(legacyRoot)).owners, 3);
-    assert.equal(
-      (
-        await stat(join(legacyRoot, "context.sqlite-wal")).catch((error) =>
-          error.code === "ENOENT" ? { size: 0 } : Promise.reject(error),
-        )
-      ).size,
-      0,
-    );
-  }
-  process.env.PI_TODO_PATH = legacyRoot;
+  const archivedBefore = archiveBytes();
+  process.env.CONTEXT_STORE_PATH = legacyRoot;
   const curator = await instance([], true);
   const legacyRecords = migrated.current_state.evidence;
   assert.equal(migrated.version, 3);
   assert.notEqual(legacyRecords[0].id, legacyRecords[1].id);
   assert.deepEqual(
     legacyRecords.map((row) => row.text),
-    legacy.current_state.evidence,
+    legacy.current_state.evidence.map((row) => row.text),
   );
   assert.deepEqual(migrated.last_checkpoint, legacy.last_checkpoint);
   for (let repeat = 0; repeat < 2; repeat++) {
@@ -4780,7 +4573,7 @@ try {
     (await recoveredLegacy.call("context_project", { action: "status" })).selected.id,
     legacy.id,
   );
-  assert.equal(await readFile(legacyFile, "utf8"), legacyBytes);
+  assert.deepEqual(archiveBytes(), archivedBefore);
   const manifestBytes = async () =>
     Promise.all((await list(legacyRoot)).map((row) => savedJSON(row)));
   const beforeRejectedEvidence = await manifestBytes();
@@ -4995,7 +4788,7 @@ try {
   assert.deepEqual(savedLegacy.todo.open_questions, migrated.open_questions);
   assert.equal("blockers" in JSON.parse(savedJSON(legacyItem)), false);
   assert.deepEqual(JSON.parse(savedJSON(legacyItem)).depends_on, []);
-  process.env.PI_TODO_PATH = legacyRoot;
+  process.env.CONTEXT_STORE_PATH = legacyRoot;
   const legacySession = await instance();
   const legacyFull = await legacySession.call("context_project", {
     action: "get",
@@ -5015,14 +4808,7 @@ try {
     ).body,
     "Preserved legacy document\n",
   );
-  assert.equal(await readFile(legacyFile, "utf8"), legacyBytes); // SQLite writes never update archival JSON.
-  assert.equal(
-    await readFile(
-      join(imported.backup, legacyParent.todo.id, "todos", legacy.id, "todo.json"),
-      "utf8",
-    ),
-    legacyBytes,
-  );
+  assert.deepEqual(archiveBytes(), archivedBefore);
   const legacyActive = await legacySession.call("context_project", {
     action: "get",
     selector: legacy.id,
@@ -5277,7 +5063,36 @@ try {
     /Stale revision/,
   );
   assert.deepEqual(await manifestBytes(), afterCuration);
-  process.env.PI_TODO_PATH = root;
+  assert.deepEqual(archiveBytes(), archivedBefore, "curation preserves retained archive bytes");
+  const nextVersion = `artifacts/${legacy.id}-${curatedOwner.revision + 1}.md`;
+  withWrite(legacyRoot, (db) =>
+    db
+      .prepare("INSERT INTO retained_legacy_files VALUES(?,?,?)")
+      .run(legacy.id, nextVersion, Buffer.from("Unknown interrupted revision bytes\n")),
+  );
+  const beforeBodyWrite = archiveBytes();
+  const committedNext = await saveArtifact(legacyRoot, legacy.id, curatedOwner.revision, {
+    ...metadata,
+    id: legacy.id,
+    applies_to: [],
+    required: false,
+    body: "Legitimate committed next version",
+  });
+  assert.equal(committedNext.todo.artifacts[0].path, nextVersion);
+  assert.equal(
+    await readArtifact(legacyRoot, committedNext, legacy.id),
+    "Legitimate committed next version\n",
+  );
+  assert.deepEqual(
+    archiveBytes(),
+    beforeBodyWrite,
+    "archive keys never collide with committed revision keys",
+  );
+  assert.equal(
+    withRead(legacyRoot, (db) => artifactBytes(db, legacy.id, legacy.artifacts[0].path).toString()),
+    "Preserved legacy document\n",
+  );
+  process.env.CONTEXT_STORE_PATH = root;
 
   // Both former character ceilings accept full context, including reopen/refresh/compaction and updates.
   const largeState = { evidence: Array.from({ length: 12 }, (_, i) => `${i}:${"e".repeat(1900)}`) };
@@ -5537,7 +5352,7 @@ try {
     },
     retrievalAuthority,
   );
-  process.env.PI_TODO_PATH = retrievalRoot;
+  process.env.CONTEXT_STORE_PATH = retrievalRoot;
   const retrieval = await instance();
   const initialOwner = await locate(retrievalRoot, retrievalChild.todo.id);
   await retrieval.call("context_project_tighten", {
@@ -5864,12 +5679,12 @@ try {
     }),
     /Missing current artifact/,
   );
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
 
   // Retired move coverage → explicit associations/direct references: preserve
   // identity/history/terminal state; authorization/replay/stale/cancel at real tools.
   const moveRoot = join(scratch, "association-todos");
-  process.env.PI_TODO_PATH = moveRoot;
+  process.env.CONTEXT_STORE_PATH = moveRoot;
   const moveProject = await create(moveRoot, "project", "Files", "Independent source");
   const projectDocument = await saveArtifact(moveRoot, moveProject.todo.id, 1, {
     ...metadata,
@@ -6283,11 +6098,11 @@ try {
     2,
   );
   assert.equal((await locate(moveRoot, foundation.todo.id)).todo.status, "done");
-  process.env.PI_TODO_PATH = root;
+  process.env.CONTEXT_STORE_PATH = root;
 
   // Native durable views consume real tool outputs without changing their data contracts.
   {
-    process.env.PI_TODO_PATH = join(scratch, "visual-cards");
+    process.env.CONTEXT_STORE_PATH = join(scratch, "visual-cards");
     const visual = await instance();
     const prerequisite = (
       await visual.call("context_project", {
@@ -6398,7 +6213,7 @@ try {
         .join("\n"),
       /Legacy line 19/,
     );
-    process.env.PI_TODO_PATH = root;
+    process.env.CONTEXT_STORE_PATH = root;
   }
 
   // Corruption is still visible and never silently reset.
@@ -6419,8 +6234,8 @@ try {
     "project checks passed: structured state, projects, artifacts, retries, locking, paths, lifecycle, compaction/reconciliation, budgets, approval, UI and mocked Linear",
   );
 } finally {
-  if (oldRoot === undefined) delete process.env.PI_TODO_PATH;
-  else process.env.PI_TODO_PATH = oldRoot;
+  if (oldRoot === undefined) delete process.env.CONTEXT_STORE_PATH;
+  else process.env.CONTEXT_STORE_PATH = oldRoot;
   if (oldAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = oldAgentDir;
   await rm(scratch, { recursive: true, force: true });

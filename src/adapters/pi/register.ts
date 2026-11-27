@@ -562,19 +562,19 @@ export function registerContext(pi: ExtensionAPI) {
       dependency: dependencyView(await list(root), item),
     };
   }
-  function acknowledge(ctx: ExtensionContext, todoId: string) {
-    if (ctx.sessionManager.getSessionId() === sessionId && selected === todoId) {
+  function acknowledge(ctx: ExtensionContext, projectId: string) {
+    if (ctx.sessionManager.getSessionId() === sessionId && selected === projectId) {
       acknowledged = true;
       reconciliation = undefined;
-      pi.appendEntry(acknowledgementEntry, { id: todoId, reason: "checkpoint" });
+      pi.appendEntry(acknowledgementEntry, { id: projectId, reason: "checkpoint" });
     }
   }
   function completePreservation(
     ctx: ExtensionContext,
-    todoId: string,
+    projectId: string,
     outcome: PreservationOutcome,
   ) {
-    if (ctx.sessionManager.getSessionId() !== sessionId || selected !== todoId) return;
+    if (ctx.sessionManager.getSessionId() !== sessionId || selected !== projectId) return;
     const pass = preservationState(ctx.sessionManager.getBranch(), selected);
     if (pass.request && !pass.outcome)
       pi.appendEntry(preservationReceipt, { request_id: pass.request.details.request_id, outcome });
@@ -1272,11 +1272,11 @@ export function registerContext(pi: ExtensionAPI) {
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
-      const { id: todoId, revision: expected, ...input } = params;
-      const updated = await tighten(root, todoId, expected, input as TighteningInput, signal);
+      const { id: projectId, revision: expected, ...input } = params;
+      const updated = await tighten(root, projectId, expected, input as TighteningInput, signal);
       observe(updated, ctx);
-      acknowledge(ctx, todoId);
-      return result(tightenReceipt(todoId, expected, updated, input as TighteningInput));
+      acknowledge(ctx, projectId);
+      return result(tightenReceipt(projectId, expected, updated, input as TighteningInput));
     },
   });
   pi.registerTool({

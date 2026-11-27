@@ -74,7 +74,7 @@ function objects(db: DatabaseSync): string[] {
 export function validateDatabase(db: DatabaseSync) {
   if (version(db) !== 2)
     throw new Error(
-      "Unsupported project database schema; run explicit sqlite-upgrade.ts for schema1; do not reset or fall back to JSON",
+      "Unsupported project database schema; historical inputs are retired; do not reset or fall back to JSON",
     );
   const normalize = (sql: string) => sql.trim().replace(/\s+/g, " ");
   const expected = schema.split(";").map(normalize).filter(Boolean).sort();
@@ -95,17 +95,19 @@ export function validateDatabase(db: DatabaseSync) {
   if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal")
     throw new Error("Unsupported project database journal mode; expected WAL");
 }
-function freshGuard(root: string) {
+function freshGuard(root: string, fileName: string) {
   if (
     readdirSync(root).some(
       (name) =>
         /^[a-f0-9-]{36}(\.creating)?$/.test(name) ||
+        // Never create a second empty default store beside a historical database.
+        (name === "todo.sqlite" && fileName === defaultDatabaseFile) ||
         name === ".write-lock" ||
         name.startsWith(".todo-import-"),
     )
   )
     throw new Error(
-      "Project migration required or incomplete cutover; inspect legacy source/fence/staging before initializing",
+      "Unsupported historical project root or incomplete cutover; inspect legacy source/fence/staging before initializing",
     );
 }
 export function initialize(db: DatabaseSync, origin: string, fingerprint?: string) {
@@ -120,7 +122,7 @@ export function initialize(db: DatabaseSync, origin: string, fingerprint?: strin
 function open(target: string, write: boolean): { root: string; db: DatabaseSync } {
   const { dir, fileName } = resolveStorePaths(target);
   const root = canonicalRoot(dir);
-  if (!existsSync(join(root, fileName))) freshGuard(root);
+  if (!existsSync(join(root, fileName))) freshGuard(root, fileName);
   const file = privateDatabase(root, fileName);
   let db = new DatabaseSync(file, { timeout: write ? 0 : 1000 });
   try {
@@ -131,12 +133,12 @@ function open(target: string, write: boolean): { root: string; db: DatabaseSync 
         db = new DatabaseSync(file, { timeout: 0 });
         db.exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL");
       }
-      freshGuard(root);
+      freshGuard(root, fileName);
       db.exec("PRAGMA journal_mode=WAL");
       db.exec("BEGIN IMMEDIATE");
       try {
         if (version(db) === 0 && objects(db).length === 0) {
-          freshGuard(root);
+          freshGuard(root, fileName);
           initialize(db, "fresh");
         } else validateDatabase(db);
         db.exec("COMMIT");
@@ -247,9 +249,9 @@ export function locator(root: string, id: string, parent?: string): string {
 export function decodeOwner(root: string, row: Record<string, unknown>): Located {
   const document = JSON.parse(String(row.document));
   if (document.version !== 3) throw new Error("Invalid canonical owner version");
-  const todo = validate(document);
-  if (todo.id !== row.id) throw new Error("Invalid canonical owner");
-  return { todo, parent_id: undefined, directory: locator(root, todo.id) };
+  const project = validate(document);
+  if (project.id !== row.id) throw new Error("Invalid canonical owner");
+  return { todo: project, parent_id: undefined, directory: locator(root, project.id) };
 }
 export function readRows(db: DatabaseSync, root: string): Located[] {
   const rows = db

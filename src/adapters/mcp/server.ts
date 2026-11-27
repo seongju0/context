@@ -464,11 +464,11 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
         }
 
         case "context_project_tighten": {
-          const { id: todoId, revision: expected, ...input } = params;
-          const updated = await tighten(root, todoId, expected, input as TighteningInput);
+          const { id: projectId, revision: expected, ...input } = params;
+          const updated = await tighten(root, projectId, expected, input as TighteningInput);
           state = observe(state, updated);
-          if (state.selected === todoId) saveSession({ ...state, acknowledged: true });
-          return jsonResult(tightenReceipt(todoId, expected, updated, input as TighteningInput));
+          if (state.selected === projectId) saveSession({ ...state, acknowledged: true });
+          return jsonResult(tightenReceipt(projectId, expected, updated, input as TighteningInput));
         }
 
         case "context_project_ack": {

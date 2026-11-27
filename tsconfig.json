@@ -17,7 +17,6 @@
     "src/antigravity/**/*.ts"
   ],
   "exclude": [
-    "node_modules",
-    "src/core/cli/legacy*.ts"
+    "node_modules"
   ]
 }
