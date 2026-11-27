@@ -1,6 +1,6 @@
 /**
  * Independently versioned reusable knowledge library (`context_knowledge`).
- * Distinct from `knowledge.ts`, which searches project-owned records and artifacts.
+ * Distinct from `projects/project-search.ts`, which searches project-owned records and artifacts.
  */
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";

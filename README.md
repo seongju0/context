@@ -1,116 +1,63 @@
 # Context
 
-Durable project memory, immutable versioned artifacts, and reusable knowledge shared across **Pi**, **Antigravity** (Desktop, CLI, IDE), and any **MCP** host. Requires **Node.js 26+** (`node:sqlite` + native TypeScript).
+Durable understanding for AI-assisted work. Context is a TypeScript library with a Pi extension and MCP integrations, so a project can continue across conversations without starting from scratch.
 
-## Architecture
+## Why Context
 
-```mermaid
-flowchart LR
-  subgraph Hosts
-    PI["Pi Host"]
-    AGY["Antigravity (Desktop / CLI / IDE)"]
-    MCP["Any MCP Client"]
-  end
+A chat transcript records what happened. Continuing the work needs something more useful: what the goal is, why decisions were made, which constraints still apply, and what remains uncertain.
 
-  subgraph Adapters["src/adapters/ & src/antigravity/"]
-    PI_A["adapters/pi/\nExtension + Anchoring + Compaction"]
-    AGY_P["antigravity/\nPlugin + Hooks + Rules + Skills"]
-    MCP_A["adapters/mcp/\nStdio MCP Server + Session Store"]
-  end
+Context gives that understanding a home outside any one conversation. It helps an agent resume a project, retrieve the reasoning behind a decision, and keep a specification current instead of repeatedly reconstructing it from old messages.
 
-  subgraph Core["src/core/ (Pure Node 26+, zero host deps)"]
-    DOM["Domain, Validation, Schemas, Receipts"]
-    DB["SQLite Schema 2 / Project 3 (WAL)"]
-  end
+## What it keeps
 
-  STORE[("~/.local/share/context/context.sqlite")]
+- **Projects:** goals, findings, decisions, open questions, and prerequisites for an independent outcome.
+- **Artifacts:** substantial research and design documents, with immutable revisions and version-pinned reads and edits.
+- **Knowledge:** reusable understanding maintained separately from projects, with its own sources, scope, and history. Creating or promoting knowledge requires an explicit user request.
 
-  PI --> PI_A --> DOM
-  AGY --> AGY_P --> MCP_A --> DOM
-  MCP --> MCP_A
-  DOM --> DB --> STORE
+Projects can refer to required context and link to related work. Links are navigation—not inherited ownership, permission, or automatic status rollups.
+
+## How it works
+
+```text
+Find a project → Attach its saved understanding → Read relevant sources
+                         ↑                              ↓
+                    Resume later ← Preserve what changed
 ```
 
-## Harness Integration Matrix
+1. **Find and attach.** Discover an existing project before creating another. Attaching loads its current brief and direct required-context references; it does not start implementation.
+2. **Read progressively.** Follow search results and document references when detail is needed, rather than loading every document or linked project. Version pins keep multi-page reads and targeted edits tied to the source you inspected.
+3. **Preserve understanding.** Update conclusions, reasons, constraints, and substantial documents when they change—not a per-turn diary. Reconcile outdated claims rather than append conflicting corrections.
+4. **Continue elsewhere.** Another conversation can attach the same project and consult its saved sources. Each conversation keeps its own attachment and execution state.
 
-Context stores durable understanding; each harness keeps ownership of execution permissions, task checklists, compaction scheduling, and subagent orchestration.
+The library owns validation, revision checks, history, and transactional storage in local SQLite (`~/.local/share/context/context.sqlite` by default). Host adapters expose its tools and connect them to their conversation lifecycle. Your harness still owns execution permissions, task checklists, compaction, and subagent orchestration. Saved context is evidence, not permission or a guarantee that an agent will follow it correctly.
 
-| Integration Surface | Pi Harness (`adapters/pi/`) | Antigravity Harness (`antigravity/` + `adapters/mcp/`) | Generic MCP Harness (`adapters/mcp/`) |
-| --- | --- | --- | --- |
-| **Discovery** | `~/.pi/agent/extensions/context` (`index.ts` or `package.json` `pi.extensions`) | `~/.gemini/config/plugins/context` or `plugins.json` (`plugin.json` manifest) | Client MCP config running `node .../adapters/mcp/server.ts` |
-| **Runtime model** | In-process TypeScript extension (`ExtensionAPI`) | Out-of-process stdio MCP server + synchronous command hooks (`hooks.json`) | Out-of-process stdio MCP server |
-| **Session identity** | Pi `sessionManager.getSessionId()` + branch entries (`todo-selection-v1`) | `PreToolUse` hook injects `conversationId` as `_session_id`; state in `$PLUGIN_DATA/sessions/` | `CONTEXT_SESSION_ID` env or process-local `mcp-<uuid>` |
-| **Brief & drift** | `pi.on("context")` pins brief at first-delivery anchor & injects drift notes | `attach`/`refresh` returns brief in tool output; `PreInvocation` injects drift `systemMessage` | `attach`/`refresh` returns brief in tool output |
-| **Dirty tracking** | `before_agent_start` + `tool_execution_end` | `PostToolUse` hook (`write_file\|edit_file\|run_command`) | Manual `checkpoint` / `ack` |
-| **Approval gating** | `approval_evidence` or native `ctx.ui.confirm()` dialog | Current-conversation `approval_evidence` | Current-conversation `approval_evidence` |
-| **Recap evidence** | Pi `sessionManager.getBranch()` (`pi-history:v1/...` refs) | Antigravity `transcript.jsonl` (path bound by `SessionStart` / `PreToolUse`) | Store-only orientation |
-| **Compaction** | `turn_end` 90% preservation + `session_before_compact` / `session_compact` | Harness-native compaction (no plugin compaction hooks) | Harness-native |
-| **Workflow triggers** | `/context` slash command | Bundled progressive-disclosure `skills/` (`context-recap`, `context-checkpoint`, `context-tighten`) + `rules/AGENTS.md` | Model-driven tool calls |
+## Installation
 
-## Documentation Index
-
-| Guide | Scope |
-| --- | --- |
-| [src/core/README.md](src/core/README.md) | Domain model, SQLite Schema 2 map, compatibility invariants, module table |
-| [src/adapters/pi/README.md](src/adapters/pi/README.md) | Pi turn lifecycle, prompt anchoring, compaction, scoped subagent reader |
-| [src/adapters/mcp/README.md](src/adapters/mcp/README.md) | MCP request pipeline, cross-host session isolation, transcript recap |
-| [src/antigravity/README.md](src/antigravity/README.md) | Plugin anatomy, hook sequence diagram, macOS GUI `PATH` launcher |
-
-## Quick Start
-
-Set `CONTEXT_ROOT` to your checkout's absolute path, for example:
+Requires **Node.js 26+**. Keep the checkout intact; adapters import the shared library.
 
 ```sh
-export CONTEXT_ROOT="$HOME/code/context"
+export CONTEXT_ROOT="$HOME/code/context" # your checkout's absolute path
+cd "$CONTEXT_ROOT"
+npm ci
 ```
 
-All integrations need the intact checkout layout.
+Choose the integration you need:
 
-### Antigravity (Desktop, CLI, IDE)
-Register the intact checkout (do **not** copy `src/antigravity` in isolation — its launcher and hooks import `../../adapters/mcp/` and `../../core/`):
+- **Pi — try in one session:** `pi -e "$CONTEXT_ROOT/src/adapters/pi/index.ts"`. See the [Pi guide](src/adapters/pi/README.md#installation) for a persistent install.
+- **Antigravity — register the plugin:**
+  ```sh
+  mkdir -p "$HOME/.gemini/config/plugins"
+  ln -s "$CONTEXT_ROOT/src/antigravity" "$HOME/.gemini/config/plugins/context"
+  ```
+  See the [plugin guide](src/antigravity/README.md) for host configuration.
+- **Other MCP clients — configure this stdio command:** `node "$CONTEXT_ROOT/src/adapters/mcp/server.ts"`. See the [MCP guide](src/adapters/mcp/README.md#configuration) for session configuration.
+
+## Development
 
 ```sh
-# Symlink into global plugins directory:
-ln -s "$CONTEXT_ROOT/src/antigravity" ~/.gemini/config/plugins/context
-```
-Or declare it in `~/.gemini/config/plugins.json`:
-```json
-{ "entries": [{ "path": "/absolute/path/to/context/src/antigravity" }] }
+npm run check # lint, formatting, types, and available test suites
 ```
 
-### Pi
-```sh
-# Try in one session:
-pi -e "$CONTEXT_ROOT/src/adapters/pi/index.ts"
+Tests favor complete caller-to-outcome workflows with real SQLite and internal collaborators. See [testing patterns](tests/README.md) for the end-to-end approach, suite boundaries, and Pi SDK setup.
 
-# Symlink adapter dir (exposes index.ts, delegation.ts, reader.ts):
-ln -s "$CONTEXT_ROOT/src/adapters/pi" ~/.pi/agent/extensions/context
-
-# Or symlink repo root (discovered via package.json pi.extensions):
-ln -s "$CONTEXT_ROOT" ~/.pi/agent/extensions/context
-```
-*(Session-local `task` / `/task` is decoupled from this package.)*
-
-### Generic MCP Host
-```sh
-node "$CONTEXT_ROOT/src/adapters/mcp/server.ts"
-```
-
-## Environment Variables
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `CONTEXT_STORE_PATH` | `~/.local/share/context` (`context.sqlite`) | Store directory or explicit `.sqlite`/`.db` file path |
-| `CONTEXT_SESSION_DIR` | `$PLUGIN_DATA/sessions` → `~/.local/state/context/sessions` | Per-conversation MCP/hook session state directory |
-| `CONTEXT_SESSION_ID` | *(none)* | Explicit session ID for generic MCP processes |
-| `CONTEXT_HOST` | `mcp` (`antigravity` in plugin) | Selects host guidance and workspace-pointer eligibility |
-| `CONTEXT_NODE_BIN` | auto-detected Node 26+ | Explicit Node 26+ binary override for GUI launchers |
-
-## Tests
-
-```sh
-npm test          # core + mcp + pi (if Pi SDK is installed)
-npm run test:core # pure Node 26+ SQLite domain, storage, library
-npm run test:mcp  # stdio MCP server + Antigravity hooks/launcher
-npm run test:pi   # Pi extension discovery, delegation, projects
-```
+For library interfaces, storage configuration, and module ownership, see the [core guide](src/core/README.md).

@@ -119,6 +119,10 @@ export type MutationContext = {
   readArtifact: (version: string) => Buffer;
   writeArtifact: (version: string, bytes: Uint8Array) => void;
 };
+/**
+ * Transform synchronously inside one write transaction: artifact bytes and the owner
+ * update commit together, or roll back together if transformation or validation fails.
+ */
 export async function mutate(
   root: string,
   id: string,

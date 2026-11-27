@@ -232,6 +232,7 @@ export function withExistingRead<T>(
     db?.close();
   }
 }
+/** Ordinary store read; may initialize a fresh store. Use withExistingRead when creation is forbidden. */
 export function withRead<T>(root: string, operation: (db: DatabaseSync, root: string) => T): T {
   return transaction(root, false, operation);
 }

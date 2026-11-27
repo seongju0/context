@@ -1,6 +1,23 @@
 # Antigravity Plugin (`src/antigravity/`)
 
-Declarative Antigravity plugin bundle working identically across **Antigravity Desktop (2.0)**, **Antigravity CLI (`agy`)**, and **Antigravity IDE**.
+Shared declarative plugin bundle for **Antigravity Desktop (2.0)**, **Antigravity CLI (`agy`)**, and **Antigravity IDE**. The automated tests exercise hook subprocesses and launchers, not every host's plugin discovery and hook delivery.
+
+## Installation
+
+Prepare the intact checkout and its dependencies using the [root guide](../../README.md#installation), with `CONTEXT_ROOT` set to its absolute path. Register the plugin with a symlink:
+
+```sh
+mkdir -p "$HOME/.gemini/config/plugins"
+ln -s "$CONTEXT_ROOT/src/antigravity" "$HOME/.gemini/config/plugins/context"
+```
+
+Alternatively, declare its absolute path in `~/.gemini/config/plugins.json`:
+
+```json
+{ "entries": [{ "path": "/absolute/path/to/context/src/antigravity" }] }
+```
+
+Choose one registration method and inspect existing configuration rather than replacing it. The plugin needs the rest of the checkout; copying this directory alone is unsupported.
 
 ## How Antigravity Integrates This Plugin
 
@@ -78,5 +95,6 @@ sequenceDiagram
 ## Packaging & macOS GUI Notes
 
 - **Intact checkout required:** Register `src/antigravity` in `~/.gemini/config/plugins.json` or symlink `~/.gemini/config/plugins/context` → `src/antigravity`. Do not copy `src/antigravity` without the parent repo (`start-mcp.sh` resolves its physical directory with `cd -P`/`pwd -P` to reach `../../adapters/mcp/server.ts`).
-- **Node 26+ discovery:** `bin/run-node.sh` checks `CONTEXT_NODE_BIN`, `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node`, Volta, nvm, fnm, and mise so Antigravity Desktop works even when launched from Finder/Dock without shell init files.
+- **Node 26+ discovery:** `bin/run-node.sh` checks `CONTEXT_NODE_BIN`, `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node`, Volta, nvm, fnm, and mise to find a compatible runtime even under a minimal Finder/Dock environment. Set `CONTEXT_NODE_BIN` to an explicit Node 26+ binary when needed.
+- **Storage and session configuration:** See the [core store settings](../core/README.md#storage-configuration) and [MCP session settings](../adapters/mcp/README.md#configuration). The plugin sets `CONTEXT_HOST=antigravity` and shares `PLUGIN_DATA` between its MCP server and hooks.
 - **Fail-open hooks:** All hooks catch errors and return safe defaults (`{}` or `{"decision":"allow"}`) so they never block unrelated Antigravity operations.

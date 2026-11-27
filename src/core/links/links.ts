@@ -18,7 +18,8 @@ import {
   validateReference,
   type ContextReference,
 } from "../projects/state.ts";
-import { acceptOperation, operationDigest, replay, type Authority } from "../shared/operations.ts";
+import { acceptOperation, operationDigest, type Authority } from "../shared/operations.ts";
+export { preflightOperation } from "../shared/operations.ts";
 import { cursorPage } from "../shared/retrieval.ts";
 
 export type Endpoint = { kind: "project" | "knowledge"; id: string };
@@ -300,23 +301,6 @@ export function writeReference(
       };
     },
     signal,
-  );
-}
-/** Adapter preflight can bypass another approval for an already accepted identical request. */
-export function preflightOperation(
-  root: string,
-  action: string,
-  args: Record<string, unknown>,
-  authority: Authority,
-  key: string,
-) {
-  return withRead(root, (db) =>
-    replay(
-      db,
-      authority.session_id,
-      key,
-      operationDigest(action, { ...args, approval_evidence: authority.approval_evidence }),
-    ),
   );
 }
 export type LinkListInput = {

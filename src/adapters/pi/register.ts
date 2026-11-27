@@ -56,7 +56,6 @@ import {
 import { validateContextInput, contextOperation } from "../../core/discovery/discovery.ts";
 import { validateKnowledgeInput, knowledgeOperation } from "../../core/knowledge/library.ts";
 import {
-  preflightOperation,
   writeLink,
   writeReference,
   listLinks,
@@ -73,7 +72,7 @@ import {
   tightenReceipt,
   validateArtifactUpsertParams,
 } from "../../core/shared/receipts.ts";
-import type { Authority } from "../../core/shared/operations.ts";
+import { preflightOperation, type Authority } from "../../core/shared/operations.ts";
 import { discoverySummary, search } from "../../core/projects/search.ts";
 import {
   anchorEntry,

@@ -1,6 +1,12 @@
 # Core Domain (`src/core/`)
 
-Pure Node.js 26+ (`node:sqlite`) domain logic organized by **Domain-Driven Design (DDD)** bounded contexts, with **zero host or UI dependencies**. Every adapter (`pi`, `mcp`, `antigravity` hooks) depends strictly inward on this layer.
+Node.js 26+ (`node:sqlite`) library organized around projects, reusable knowledge, and their relationships, with **no host SDK or UI dependencies**. Pi, MCP, and Antigravity integrations use these operations rather than implementing their own persistence rules.
+
+## Storage Configuration
+
+The default store is `~/.local/share/context/context.sqlite`. Set `CONTEXT_STORE_PATH` to a directory (which contains `context.sqlite`) or an explicit `.sqlite` / `.db` file path. Hosts can share this store while keeping their conversation attachment state separate.
+
+Ordinary library reads through `withRead` may create and initialize a missing store. `withExistingRead`, used by scoped readers and host probes, requires an existing supported store and never initializes domain data; SQLite may still manage WAL/SHM sidecars. Write operations validate and commit through the same database boundary. Use the exported `./core` package surface for external consumers; internal modules import their specific owners.
 
 ## Domain Model
 
@@ -37,13 +43,13 @@ flowchart TD
 
 Historical JSON roots and schema1 databases are no longer imported or upgraded. Existing schema2 stores retain their archive bytes and migrated provenance. Unsupported roots and incomplete-cutover markers are rejected rather than initialized as empty stores. Use `CONTEXT_STORE_PATH` for configuration; `PI_TODO_PATH` is no longer read.
 
-## DDD Folder Structure & Module Ownership
+## Folder Structure & Module Ownership
 
 ```text
 src/core/
-├── projects/      # Bounded context: Independent Projects, Artifacts, Prerequisites DAG, Tightening, Delegation
-├── knowledge/     # Bounded context: Independently versioned Reusable Knowledge Library
-├── links/         # Bounded context: Cross-entity Associations & Required References
+├── projects/      # Independent projects, artifacts, prerequisites, tightening, delegation
+├── knowledge/     # Independently versioned reusable knowledge
+├── links/         # Cross-entity associations and required references
 ├── discovery/     # Cross-context read-only facade (`context` list / search / read)
 └── shared/        # Infrastructure & contracts (SQLite DB, operations, paging, schemas, receipts, guidance)
 ```
@@ -64,8 +70,8 @@ src/core/
 | `links/links.ts`             | Associations, backlinks, required `context_refs` mutations, and `validateLinkInput`                                                 |
 | `discovery/discovery.ts`     | Unified `context` facade (`list`, `search`, `read` across projects and knowledge)                                                   |
 | `shared/database.ts`         | Store path resolution (`context.sqlite` or explicit `.sqlite` file), WAL/FK/FULL setup, `withRead`, `withWrite`, `withExistingRead` |
-| `shared/operations.ts`       | Canonical digest, replay check, and approval-authority enforcement inside write transactions                                        |
+| `shared/operations.ts`       | Canonical digest, accepted-operation preflight/replay, and transactional approval/receipt acceptance                                |
 | `shared/retrieval.ts`        | Shared bounded paging (`textPage`, `pageResult`, `cursorPage`) and search excerpts                                                  |
 | `shared/schemas.ts`          | Shared JSON Schemas (`toolSchemas`), `mcpToolNames`, and runtime `validateSchema`                                                   |
-| `shared/receipts.ts`         | Shared compact tool receipts (`checkpointReceipt`, `tightenReceipt`, `artifactUpsertReceipt`) & link enrichment                     |
+| `shared/receipts.ts`         | Compact receipts (`checkpointReceipt`, `tightenReceipt`, `artifactUpsertReceipt`) and database-backed link enrichment               |
 | `shared/guidance.ts`         | Host-parameterized brief guidance (`pi` vs `antigravity`/`mcp`) and shared `recapFormat`                                            |

@@ -8,10 +8,9 @@ import { effects } from "../projects/dependencies.ts";
 import { compact } from "../projects/session.ts";
 import { discoverySummary } from "../projects/search.ts";
 import { collectKnowledgeMatches } from "../projects/project-search.ts";
-import { excerpt } from "../shared/retrieval.ts";
+import { cursorPage, excerpt } from "../shared/retrieval.ts";
 import {
   currentKnowledge,
-  knowledgePage,
   readKnowledge,
   renderKnowledgeCore,
   validateKnowledgeId,
@@ -180,7 +179,7 @@ export async function contextOperation(root: string, input: unknown) {
             .map(kbSummary)
         : []),
     ];
-    return knowledgePage(
+    return cursorPage(
       items,
       input,
       operationDigest("context-list", { kind, include_closed, limit: input.limit ?? 20 }),
@@ -355,7 +354,7 @@ export async function contextOperation(root: string, input: unknown) {
     scope_project_id: scope?.todo.id ?? null,
     limit: input.limit ?? 10,
   });
-  const page = knowledgePage(
+  const page = cursorPage(
     best,
     input,
     binding,

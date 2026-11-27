@@ -1,7 +1,6 @@
 /**
- * Pure tool-receipt and metadata helpers shared by Pi and MCP adapters.
- * Keeping compact receipt formatting and artifact-upsert validation here
- * prevents response-shape drift between hosts.
+ * Tool-receipt formatting, artifact-upsert validation, and DB-backed link metadata
+ * enrichment shared by Pi and MCP adapters to prevent response-shape drift.
  */
 import { withRead } from "./database.ts";
 import { projectLinks, projectLinkSummary } from "../links/links.ts";

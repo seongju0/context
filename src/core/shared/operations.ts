@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { withRead } from "./database.ts";
 
 export type Authority = { session_id: string; approval_evidence?: string; confirmed?: boolean };
 function canonical(value: unknown): unknown {
@@ -33,6 +34,23 @@ export function replay(
   if (!row) return;
   if (row.digest !== digest) throw new Error("Operation key reused with different action/payload");
   return JSON.parse(String(row.result));
+}
+/** Adapter preflight can bypass another approval for an already accepted identical request. */
+export function preflightOperation(
+  root: string,
+  action: string,
+  args: Record<string, unknown>,
+  authority: Authority,
+  key: string,
+) {
+  return withRead(root, (db) =>
+    replay(
+      db,
+      authority.session_id,
+      key,
+      operationDigest(action, { ...args, approval_evidence: authority.approval_evidence }),
+    ),
+  );
 }
 /** Must run inside the caller's write transaction; accepted replay precedes authority/revision checks. */
 export function acceptOperation(

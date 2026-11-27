@@ -2,6 +2,24 @@
 
 In-process Pi extension registering the 12 Context tools, `/context` command, prompt-cache-stable brief anchoring, compaction preservation, and scoped subagent artifact reader. Session tasks (`task` / `/task`) are decoupled.
 
+## Installation
+
+Use Node.js 26+ and install the checkout's dependencies as described in the [root guide](../../../README.md#installation). Set `CONTEXT_ROOT` to that checkout's absolute path. Keep the checkout intact and choose one discovery route:
+
+```sh
+# Try in one session:
+pi -e "$CONTEXT_ROOT/src/adapters/pi/index.ts"
+
+# Persistent install: expose the adapter and its adjacent reader helpers.
+mkdir -p "$HOME/.pi/agent/extensions"
+ln -s "$CONTEXT_ROOT/src/adapters/pi" "$HOME/.pi/agent/extensions/context"
+
+# Alternatively, link the repository root; package.json selects the extension.
+ln -s "$CONTEXT_ROOT" "$HOME/.pi/agent/extensions/context"
+```
+
+The two persistent links are alternatives, not sequential steps. Inspect any existing installation instead of overwriting it. Pi must itself run under Node 26+; reloading extensions cannot upgrade the running Node process. [Store configuration](../../core/README.md#storage-configuration) is shared with other integrations.
+
 ## How Pi Integrates This Extension
 
 ```text
@@ -39,11 +57,13 @@ sequenceDiagram
   Ctx-->>Pi: projected messages (prompt-cache stable)
   Pi->>Reg: tool call (context*, context_project*)
   Reg->>Core: validate → confirm (ctx.ui) → SQLite transaction → receipt
-  Pi->>Reg: turn_end (≥90% window, auto-compact enabled)
+  Pi->>Reg: turn_end (preservation threshold reached, auto-compact enabled)
   Reg-->>Pi: one-shot preservation request (continue: true)
   Pi->>Reg: session_before_compact / session_compact
   Reg->>Ctx: addCompactionFocus() + mark reconciliation pending
 ```
+
+Preservation is best effort, not a guaranteed pre-compaction checkpoint. With automatic compaction enabled, the trigger is the earlier of 90% of the model window or a safety margin before Pi's configured compaction boundary. If usage has already reached that boundary, Context does not force another turn: native compaction takes priority. The precise threshold calculation lives in `register.ts`.
 
 ## Subagent Scoped Reader Boundary
 
