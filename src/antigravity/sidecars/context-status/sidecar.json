@@ -1,0 +1,17 @@
+{
+  "command": "../../bin/run-node.sh",
+  "args": ["./server.ts"],
+  "restart_policy": "on-failure",
+  "display_name": "Context",
+  "description": "Displays the attached Context project status for active Antigravity conversations.",
+  "has_web_ui": true,
+  "ui_config": {
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Context"
+      }
+    ]
+  }
+}

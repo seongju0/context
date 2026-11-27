@@ -51,6 +51,7 @@ import {
   loadSession,
   resolveActiveSessionId,
   saveSession,
+  type SelectedProjectMeta,
   type SessionState,
 } from "./session-store.ts";
 import { mcpRecap, recapFormat } from "./recap.ts";
@@ -184,12 +185,38 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
     return loadSession(id);
   }
 
+  function estimateBriefTokens(bundle: unknown): number {
+    return Math.max(1, Math.ceil(JSON.stringify(bundle).length / 4));
+  }
+
+  function buildSelectedMeta(
+    todo: Pick<Todo, "title" | "status" | "revision">,
+    brief_tokens?: number,
+    has_drift = false,
+  ): SelectedProjectMeta {
+    return {
+      title: todo.title,
+      status: todo.status,
+      revision: todo.revision,
+      ...(brief_tokens !== undefined ? { brief_tokens } : {}),
+      ...(has_drift ? { has_drift: true } : {}),
+    };
+  }
+
   function observe(state: SessionState, item: Located): SessionState {
     if (!state.watch.some((w) => w.id === item.todo.id)) return state;
     const watch = state.watch.map((w) =>
       w.id === item.todo.id ? { id: item.todo.id, revision: item.todo.revision } : w,
     );
-    return saveSession({ ...state, watch, last_drift_key: "" });
+    const selected_meta =
+      state.selected === item.todo.id
+        ? buildSelectedMeta(
+            item.todo,
+            state.selected_meta?.brief_tokens,
+            state.selected_meta?.has_drift === true,
+          )
+        : state.selected_meta;
+    return saveSession({ ...state, watch, last_drift_key: "", selected_meta });
   }
 
   const withProjectLinks = <T extends { todo: Todo }>(data: T) => projectMetadata(root, data);
@@ -204,6 +231,7 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
     const next = saveSession({
       ...state,
       selected: item.todo.id,
+      selected_meta: buildSelectedMeta(item.todo, estimateBriefTokens(bundle)),
       acknowledged: false,
       watch: bundle.watch,
       load_id: randomUUID(),
@@ -222,9 +250,11 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
 
   async function refreshProject(state: SessionState) {
     if (!state.selected) throw new Error("No project attached");
+    const item = await locate(root, state.selected);
     const bundle = await resumeBundle(root, state.selected);
     const next = saveSession({
       ...state,
+      selected_meta: buildSelectedMeta(item.todo, estimateBriefTokens(bundle)),
       watch: bundle.watch,
       load_id: randomUUID(),
       last_drift_key: "",
@@ -241,8 +271,9 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
     if (state.selected && !state.acknowledged) {
       throw new Error("Checkpoint or acknowledge no_change/needs_approval before leaving");
     }
+    const { selected_meta: _cleared, ...rest } = state;
     saveSession({
-      ...state,
+      ...rest,
       selected: null,
       acknowledged: false,
       watch: [],

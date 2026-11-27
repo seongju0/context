@@ -33,16 +33,41 @@ function main() {
       }
       return diffs;
     });
-    if (!changed.length) {
+    const hasDrift = changed.length > 0;
+    const prevDrift = state.selected_meta?.has_drift === true;
+    const nextMeta = state.selected_meta
+      ? hasDrift
+        ? { ...state.selected_meta, has_drift: true }
+        : (() => {
+            const { has_drift: _cleared, ...rest } = state.selected_meta;
+            return rest;
+          })()
+      : undefined;
+
+    if (!hasDrift) {
+      if (prevDrift || state.last_drift_key) {
+        saveSession({
+          ...state,
+          last_drift_key: "",
+          ...(nextMeta ? { selected_meta: nextMeta } : {}),
+        });
+      }
       process.stdout.write("{}\n");
       return;
     }
     const driftKey = JSON.stringify(changed);
     if (driftKey === state.last_drift_key) {
+      if (!prevDrift && nextMeta) {
+        saveSession({ ...state, selected_meta: nextMeta });
+      }
       process.stdout.write("{}\n");
       return;
     }
-    saveSession({ ...state, last_drift_key: driftKey });
+    saveSession({
+      ...state,
+      last_drift_key: driftKey,
+      ...(nextMeta ? { selected_meta: nextMeta } : {}),
+    });
     const notice = `Saved project context changed outside this session's known reads/writes: ${JSON.stringify(changed)}. Read those items with context_project get view active (full for history), or call context refresh, before relying on stale grounding. Do not overwrite external changes blindly.`;
     process.stdout.write(
       `${JSON.stringify({

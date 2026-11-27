@@ -12,7 +12,7 @@ if (runAll || args.has("--core")) {
   suites.push("tests/core/storage.mjs", "tests/core/domain.mjs", "tests/core/library.mjs");
 }
 if (runAll || args.has("--mcp")) {
-  suites.push("tests/mcp/server.mjs", "tests/mcp/hooks.mjs");
+  suites.push("tests/mcp/server.mjs", "tests/mcp/hooks.mjs", "tests/mcp/antigravity-ui.mjs");
 }
 if (runAll || args.has("--pi")) {
   let piRoot = process.env.PI_TEST_PACKAGE_ROOT;

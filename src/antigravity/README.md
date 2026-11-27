@@ -25,11 +25,13 @@ Antigravity (Desktop 2.0, CLI `agy`, and IDE) discovers plugins declaratively fr
 
 ```text
 Antigravity Host (Desktop / CLI / IDE)
-  ├── plugin.json        → enables plugin & allocates PLUGIN_ROOT + PLUGIN_DATA
-  ├── rules/AGENTS.md    → merged into always-on system rules (memory contract)
-  ├── skills/*/SKILL.md  → registered for progressive disclosure (on-demand workflows)
-  ├── mcp_config.json    → spawns ./bin/start-mcp.sh (stdio MCP server, lazy tools via call_mcp_tool)
-  └── hooks.json         → spawns ./bin/run-node.sh ./hooks/*.ts on lifecycle events (JSON stdin/stdout)
+  ├── plugin.json                      → enables plugin & allocates PLUGIN_ROOT + PLUGIN_DATA
+  ├── rules/AGENTS.md                  → merged into always-on system rules (memory contract)
+  ├── skills/*/SKILL.md                → registered for progressive disclosure (on-demand workflows)
+  ├── mcp_config.json                  → spawns ./bin/start-mcp.sh (stdio MCP server, lazy tools via call_mcp_tool)
+  ├── hooks.json                       → spawns ./bin/run-node.sh ./hooks/*.ts on lifecycle events (JSON stdin/stdout)
+  ├── bin/statusline.sh                → optional Antigravity CLI statusLine script (stacked below default bar)
+  └── sidecars/context-status/         → Antigravity 2.0 Desktop Auxiliary Pane UI showing attached Context status
 ```
 
 | Harness Touchpoint           | Mechanism                                                                                                                                                                                                                                                                 |
@@ -37,26 +39,33 @@ Antigravity Host (Desktop / CLI / IDE)
 | **Tool routing**             | Antigravity exposes plugin MCP tools lazily through `call_mcp_tool({ ServerName: "context_context", ToolName, Arguments })`.                                                                                                                                              |
 | **Per-conversation binding** | `PreToolUse` matches `call_mcp_tool\|mcp_tool`, checks `ServerName` contains `"context"`, and returns `overwrite: { Arguments: { ...args, _session_id: conversationId } }` so parallel chats in the same workspace stay isolated.                                         |
 | **Brief & drift delivery**   | `attach`/`refresh` returns the brief directly in tool output; `PreInvocation` checks watched SQLite revisions and returns `injectSteps: [{ systemMessage: { systemMessage } }]` when external changes occur (persisted in trajectory, deduplicated via `last_drift_key`). |
-| **Shared plugin state**      | Both the MCP server and hook subprocesses receive the same `PLUGIN_DATA` env var and share `$PLUGIN_DATA/sessions/<conversationId>.json`.                                                                                                                                 |
+| **Shared plugin state**      | Both the MCP server and hook subprocesses receive the same `PLUGIN_DATA` env var and share `$PLUGIN_DATA/sessions/<conversationId>.json` (caching `selected_meta` for instant, zero-SQLite UI reads).                                                                     |
+| **Status indicators (UI)**   | **CLI (`agy`)**: configure `statusLine` to run `./bin/statusline.sh` with `stack_with_default: true` (renders only when a project is attached). **Desktop 2.0**: bundled `sidecars/context-status` renders a live Auxiliary Pane card (`SIDECAR_UI_ENTRYPOINT_AUX_PANE`). |
 | **Harness-owned concerns**   | Task checklists (`update_steps`), tool approval prompts (`permissions`), compaction, and subagent orchestration remain Antigravity-owned.                                                                                                                                 |
 
 ## Plugin Bundle Anatomy
 
 ```text
 src/antigravity/
-├── plugin.json          # Plugin manifest (name: "context")
-├── mcp_config.json      # Launches ./bin/start-mcp.sh (CONTEXT_HOST=antigravity)
-├── hooks.json           # Lifecycle event bindings
+├── plugin.json                    # Plugin manifest (name: "context")
+├── mcp_config.json                # Launches ./bin/start-mcp.sh (CONTEXT_HOST=antigravity)
+├── hooks.json                     # Lifecycle event bindings
+├── statusline.ts                  # Antigravity CLI statusLine formatter (fail-open, zero SQLite reads)
 ├── bin/
-│   ├── run-node.sh      # Finds Node.js 26+ (even under minimal macOS GUI PATH)
-│   └── start-mcp.sh     # Physical-path (cd -P / pwd -P) launcher for adapters/mcp/server.ts
+│   ├── run-node.sh                # Finds Node.js 26+ (even under minimal macOS GUI PATH)
+│   ├── start-mcp.sh               # Physical-path (cd -P / pwd -P) launcher for adapters/mcp/server.ts
+│   └── statusline.sh              # Physical-path launcher for statusline.ts (works via plugin symlinks)
 ├── hooks/
-│   ├── session-start.ts # Binds conversationId + transcriptPath + cwd
-│   ├── pre-tool-use.ts  # Injects _session_id into Context MCP calls (parallel-chat isolation)
-│   ├── pre-invocation.ts# Checks watched SQLite revisions; injects drift systemMessage once
-│   └── post-tool-use.ts # Marks attached session acknowledged=false after file/command edits
-├── rules/AGENTS.md      # Concise Context memory contract for Antigravity
-└── skills/              # Workflow skills: context-recap, context-checkpoint, context-tighten
+│   ├── session-start.ts           # Binds conversationId + transcriptPath + cwd
+│   ├── pre-tool-use.ts            # Injects _session_id into Context MCP calls (parallel-chat isolation)
+│   ├── pre-invocation.ts          # Checks watched SQLite revisions; injects drift systemMessage once & flags drift
+│   └── post-tool-use.ts           # Marks attached session acknowledged=false after file/command edits
+├── sidecars/
+│   └── context-status/
+│       ├── sidecar.json           # Desktop 2.0 Auxiliary Pane web UI sidecar manifest
+│       └── server.ts              # Localhost-only HTTP server serving live attached-project status
+├── rules/AGENTS.md                # Concise Context memory contract for Antigravity
+└── skills/                        # Workflow skills: context-recap, context-checkpoint, context-tighten
 ```
 
 ## Hook Lifecycle & Request Flow
@@ -91,6 +100,32 @@ sequenceDiagram
   AGY->>Hooks: PostToolUse (write_file | edit_file | run_command)
   Hooks->>Store: if !error && selected → acknowledged = false
 ```
+
+## Status Indicators (CLI & Desktop 2.0)
+
+### Antigravity CLI (`agy`) Statusline
+
+Antigravity CLI supports a custom `statusLine` script in `~/.gemini/antigravity-cli/settings.json` (or via `/statusline <path>`). Use `"stack_with_default": true` to keep Antigravity's default status bar and display the attached Context project directly underneath it:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/.gemini/config/plugins/context/bin/statusline.sh",
+    "enabled": true,
+    "stack_with_default": true,
+    "padding": 0
+  }
+}
+```
+
+- **When attached:** renders `● context · ▶ in progress · r4 · brief ~2.1k (0.2%) · <Project Title>` (plus `⚠ drift` if external changes were detected).
+- **When detached:** outputs nothing so the default statusline stays uncluttered.
+- **Zero-SQLite / fail-open:** reads only the per-conversation session JSON (automatically discovering `$PLUGIN_DATA/sessions` via `~/.local/state/context/antigravity-sessions-dir.txt`) and always exits `0`.
+
+### Antigravity Desktop (2.0) Auxiliary Pane Sidecar
+
+`sidecars/context-status/sidecar.json` declares a localhost-only Node HTTP sidecar (`ANTIGRAVITY_SIDECAR_WEB_PORT`, strict loopback `Host`/`Origin` validation) targeting `SIDECAR_UI_ENTRYPOINT_AUX_PANE`. By default `/` renders an overview of all active attached Context sessions (title, status, revision, brief size, drift alert, and bookkeeping state); if `?conversationId=<id>` (or `?cascadeId=<id>`) is supplied, it highlights that conversation and lists other attached conversations below. (Live Desktop 2.0 host activation and automatic conversation-ID injection are not yet verified against a live Desktop host.)
 
 ## Packaging & macOS GUI Notes
 
