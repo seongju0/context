@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { mcpToolNames } from "../../core/shared/schemas.ts";
-import { registerWorkspaceSession } from "../../adapters/mcp/session-store.ts";
+import { registerWorkspaceSession } from "../../mcp/session-store.ts";
 
 function isContextTool(name: string | undefined): boolean {
   if (!name) return false;

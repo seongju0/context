@@ -1,6 +1,6 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
-import { locate, mutate, type Located } from "../../core/projects/storage.ts";
-import { linearUrl } from "../../core/projects/state.ts";
+import { locate, mutate, type Located } from "../core/projects/storage.ts";
+import { linearUrl } from "../core/projects/state.ts";
 
 function toolName(ctx: ExtensionToolContext, suffix: string): string {
   const matches = ctx.tools.filter(

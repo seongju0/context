@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { applyChanges, needsApproval, type Changes, type Todo } from "../../core/projects/state.ts";
+import { applyChanges, needsApproval, type Changes, type Todo } from "../core/projects/state.ts";
 import {
   checkpoint,
   configuredRoot,
@@ -15,28 +15,24 @@ import {
   list,
   locate,
   type Located,
-} from "../../core/projects/storage.ts";
-import {
-  readArtifactLines,
-  readArtifactPage,
-  saveArtifact,
-} from "../../core/projects/artifacts.ts";
-import { searchKnowledge } from "../../core/projects/project-search.ts";
-import { readRecordPage } from "../../core/projects/records.ts";
-import { tighten, type TighteningInput } from "../../core/projects/tightening.ts";
-import { compact, resumeBundle, summary } from "../../core/projects/session.ts";
-import { guidanceFor, type GuidanceHost } from "../../core/shared/guidance.ts";
-import { effects, dependencyView } from "../../core/projects/dependencies.ts";
-import { validateContextInput, contextOperation } from "../../core/discovery/discovery.ts";
-import { validateKnowledgeInput, knowledgeOperation } from "../../core/knowledge/library.ts";
+} from "../core/projects/storage.ts";
+import { readArtifactLines, readArtifactPage, saveArtifact } from "../core/projects/artifacts.ts";
+import { searchKnowledge } from "../core/projects/project-search.ts";
+import { readRecordPage } from "../core/projects/records.ts";
+import { tighten, type TighteningInput } from "../core/projects/tightening.ts";
+import { compact, resumeBundle, summary } from "../core/projects/session.ts";
+import { guidanceFor, type GuidanceHost } from "../core/shared/guidance.ts";
+import { effects, dependencyView } from "../core/projects/dependencies.ts";
+import { validateContextInput, contextOperation } from "../core/discovery/discovery.ts";
+import { validateKnowledgeInput, knowledgeOperation } from "../core/knowledge/library.ts";
 import {
   writeLink,
   writeReference,
   listLinks,
   linkHistory,
   validateLinkInput,
-} from "../../core/links/links.ts";
-import { toolSchemas, validateSchema } from "../../core/shared/schemas.ts";
+} from "../core/links/links.ts";
+import { toolSchemas, validateSchema } from "../core/shared/schemas.ts";
 import {
   artifactUpsertReceipt,
   checkpointReceipt,
@@ -44,9 +40,9 @@ import {
   projectMetadata,
   tightenReceipt,
   validateArtifactUpsertParams,
-} from "../../core/shared/receipts.ts";
-import { discoverySummary, search } from "../../core/projects/search.ts";
-import { preflightOperation, type Authority } from "../../core/shared/operations.ts";
+} from "../core/shared/receipts.ts";
+import { discoverySummary, search } from "../core/projects/search.ts";
+import { preflightOperation, type Authority } from "../core/shared/operations.ts";
 import {
   loadSession,
   resolveActiveSessionId,

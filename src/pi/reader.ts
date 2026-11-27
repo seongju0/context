@@ -3,8 +3,8 @@ import { Type } from "typebox";
 import {
   readDelegatedArtifactPage,
   validateArtifactDelegation,
-} from "../../core/projects/delegation.ts";
-import { PAGE_CHARS, pageResult } from "../../core/shared/retrieval.ts";
+} from "../core/projects/delegation.ts";
+import { PAGE_CHARS, pageResult } from "../core/shared/retrieval.ts";
 
 /** Explicit integration factory, not an auto-discovered extension entry. Loading is store-independent. */
 export function scopedArtifactReader(delegation: unknown) {

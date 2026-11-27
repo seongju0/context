@@ -1,7 +1,7 @@
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { normalize, historyRef } from "./journal.ts";
-import { orientationBundle } from "../../core/projects/session.ts";
-import { recapFormat } from "../../core/shared/guidance.ts";
+import { orientationBundle } from "../core/projects/session.ts";
+import { recapFormat } from "../core/shared/guidance.ts";
 
 export { recapFormat };
 

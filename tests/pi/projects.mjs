@@ -50,14 +50,11 @@ import {
   pendingReconciliation,
   preservationType,
   preservationState,
-} from "../../src/adapters/pi/compaction.ts";
+} from "../../src/pi/compaction.ts";
 
 const scratch = await mkdtemp(join(tmpdir(), "pi-todo-test-"));
 const root = join(scratch, "todos");
-const directory = join(
-  dirname(dirname(dirname(fileURLToPath(import.meta.url)))),
-  "src/adapters/pi",
-);
+const directory = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), "src/pi");
 const packageRoot =
   process.env.PI_TEST_PACKAGE_ROOT ??
   join(

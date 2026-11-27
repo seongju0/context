@@ -6,7 +6,7 @@ import {
   resolveReadSessionsDir,
   type SelectedProjectMeta,
   type SessionState,
-} from "../../../adapters/mcp/session-store.ts";
+} from "../../../mcp/session-store.ts";
 
 export type SidecarSessionView = {
   conversation_id: string;

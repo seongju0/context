@@ -9,19 +9,19 @@
     "node": ">=26.0.0"
   },
   "bin": {
-    "context-mcp": "./src/adapters/mcp/server.ts"
+    "context-mcp": "./src/mcp/server.ts"
   },
   "pi": {
     "extensions": [
-      "./src/adapters/pi/index.ts"
+      "./src/pi/index.ts"
     ]
   },
   "exports": {
     "./core": "./src/core/index.ts",
-    "./pi": "./src/adapters/pi/index.ts",
-    "./pi/delegation": "./src/adapters/pi/delegation.ts",
-    "./pi/reader": "./src/adapters/pi/reader.ts",
-    "./mcp": "./src/adapters/mcp/server.ts"
+    "./pi": "./src/pi/index.ts",
+    "./pi/delegation": "./src/pi/delegation.ts",
+    "./pi/reader": "./src/pi/reader.ts",
+    "./mcp": "./src/mcp/server.ts"
   },
   "scripts": {
     "test": "node tests/run.mjs",

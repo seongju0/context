@@ -13,7 +13,7 @@
   },
   "include": [
     "src/core/**/*.ts",
-    "src/adapters/mcp/**/*.ts",
+    "src/mcp/**/*.ts",
     "src/antigravity/**/*.ts"
   ],
   "exclude": [

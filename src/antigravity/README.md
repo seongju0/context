@@ -53,7 +53,7 @@ src/antigravity/
 ├── statusline.ts                  # Antigravity CLI statusLine formatter (fail-open, zero SQLite reads)
 ├── bin/
 │   ├── run-node.sh                # Finds Node.js 26+ (even under minimal macOS GUI PATH)
-│   ├── start-mcp.sh               # Physical-path (cd -P / pwd -P) launcher for adapters/mcp/server.ts
+│   ├── start-mcp.sh               # Physical-path (cd -P / pwd -P) launcher for mcp/server.ts
 │   └── statusline.sh              # Physical-path launcher for statusline.ts (works via plugin symlinks)
 ├── hooks/
 │   ├── session-start.ts           # Binds conversationId + transcriptPath + cwd
@@ -75,7 +75,7 @@ sequenceDiagram
   participant AGY as Antigravity Host
   participant Hooks as hooks/*.ts
   participant Store as plugin_data/sessions/<convId>.json
-  participant MCP as adapters/mcp/server.ts
+  participant MCP as mcp/server.ts
   participant DB as context.sqlite
 
   AGY->>Hooks: SessionStart {conversationId, transcriptPath, cwd}
@@ -129,7 +129,7 @@ Antigravity CLI supports a custom `statusLine` script in `~/.gemini/antigravity-
 
 ## Packaging & macOS GUI Notes
 
-- **Intact checkout required:** Register `src/antigravity` in `~/.gemini/config/plugins.json` or symlink `~/.gemini/config/plugins/context` → `src/antigravity`. Do not copy `src/antigravity` without the parent repo (`start-mcp.sh` resolves its physical directory with `cd -P`/`pwd -P` to reach `../../adapters/mcp/server.ts`).
+- **Intact checkout required:** Register `src/antigravity` in `~/.gemini/config/plugins.json` or symlink `~/.gemini/config/plugins/context` → `src/antigravity`. Do not copy `src/antigravity` without the parent repo (`start-mcp.sh` resolves its physical directory with `cd -P`/`pwd -P` to reach `../../mcp/server.ts`).
 - **Node 26+ discovery:** `bin/run-node.sh` checks `CONTEXT_NODE_BIN`, `PATH`, `/opt/homebrew/bin/node`, `/usr/local/bin/node`, Volta, nvm, fnm, and mise to find a compatible runtime even under a minimal Finder/Dock environment. Set `CONTEXT_NODE_BIN` to an explicit Node 26+ binary when needed.
-- **Storage and session configuration:** See the [core store settings](../core/README.md#storage-configuration) and [MCP session settings](../adapters/mcp/README.md#configuration). The plugin sets `CONTEXT_HOST=antigravity` and shares `PLUGIN_DATA` between its MCP server and hooks.
+- **Storage and session configuration:** See the [core store settings](../core/README.md#storage-configuration) and [MCP session settings](../mcp/README.md#configuration). The plugin sets `CONTEXT_HOST=antigravity` and shares `PLUGIN_DATA` between its MCP server and hooks.
 - **Fail-open hooks:** All hooks catch errors and return safe defaults (`{}` or `{"decision":"allow"}`) so they never block unrelated Antigravity operations.

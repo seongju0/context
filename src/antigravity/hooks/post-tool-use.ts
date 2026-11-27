@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { loadSession, saveSession } from "../../adapters/mcp/session-store.ts";
+import { loadSession, saveSession } from "../../mcp/session-store.ts";
 
 function main() {
   try {

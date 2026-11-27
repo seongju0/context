@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { checkpointMessage } from "../../core/projects/session.ts";
+import { checkpointMessage } from "../core/projects/session.ts";
 import { preservationType } from "./compaction.ts";
 
 export const contextType = "todo-context-v1";

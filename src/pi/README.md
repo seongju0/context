@@ -1,32 +1,32 @@
-# Pi Adapter (`src/adapters/pi/`)
+# Pi Adapter (`src/pi/`)
 
 In-process Pi extension registering the 12 Context tools, `/context` command, prompt-cache-stable brief anchoring, compaction preservation, and scoped subagent artifact reader. Session tasks (`task` / `/task`) are decoupled.
 
 ## Installation
 
-Use Node.js 26+ and install the checkout's dependencies as described in the [root guide](../../../README.md#installation). Set `CONTEXT_ROOT` to that checkout's absolute path. Keep the checkout intact and choose one discovery route:
+Use Node.js 26+ and install the checkout's dependencies as described in the [root guide](../../README.md#installation). Set `CONTEXT_ROOT` to that checkout's absolute path. Keep the checkout intact and choose one discovery route:
 
 ```sh
 # Try in one session:
-pi -e "$CONTEXT_ROOT/src/adapters/pi/index.ts"
+pi -e "$CONTEXT_ROOT/src/pi/index.ts"
 
 # Persistent install: expose the adapter and its adjacent reader helpers.
 mkdir -p "$HOME/.pi/agent/extensions"
-ln -s "$CONTEXT_ROOT/src/adapters/pi" "$HOME/.pi/agent/extensions/context"
+ln -s "$CONTEXT_ROOT/src/pi" "$HOME/.pi/agent/extensions/context"
 
 # Alternatively, link the repository root; package.json selects the extension.
 ln -s "$CONTEXT_ROOT" "$HOME/.pi/agent/extensions/context"
 ```
 
-The two persistent links are alternatives, not sequential steps. Inspect any existing installation instead of overwriting it. Pi must itself run under Node 26+; reloading extensions cannot upgrade the running Node process. [Store configuration](../../core/README.md#storage-configuration) is shared with other integrations.
+The two persistent links are alternatives, not sequential steps. Inspect any existing installation instead of overwriting it. Pi must itself run under Node 26+; reloading extensions cannot upgrade the running Node process. [Store configuration](../core/README.md#storage-configuration) is shared with other integrations.
 
 ## How Pi Integrates This Extension
 
 ```text
 Pi Startup / Discovery
   ~/.pi/agent/extensions/context/
-    ├─ package.json ("pi.extensions": ["./src/adapters/pi/index.ts"])
-    └─ or direct symlink to src/adapters/pi/ (index.ts + delegation.ts + reader.ts)
+    ├─ package.json ("pi.extensions": ["./src/pi/index.ts"])
+    └─ or direct symlink to src/pi/ (index.ts + delegation.ts + reader.ts)
           │
           ▼
   Pi calls default export: contextExtension(pi: ExtensionAPI)
@@ -74,7 +74,7 @@ Parent (Pi)                               Child Subagent (isolated Pi RPC)
                                           └─ readOnly SQLite, fixed UUIDs + expected_version
 ```
 
-`src/adapters/pi/` exposes the stable three-file public surface expected by Pi and `subagent`:
+`src/pi/` exposes the stable three-file public surface expected by Pi and `subagent`:
 
 - `index.ts` — Pi extension entry (`registerContext(pi)`)
 - `delegation.ts` — re-export of `src/core/projects/delegation.ts`

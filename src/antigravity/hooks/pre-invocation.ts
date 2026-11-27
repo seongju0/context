@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { decodeOwner, withExistingRead } from "../../core/shared/database.ts";
 import { configuredRoot } from "../../core/projects/storage.ts";
-import { loadSession, saveSession } from "../../adapters/mcp/session-store.ts";
+import { loadSession, saveSession } from "../../mcp/session-store.ts";
 
 function main() {
   try {

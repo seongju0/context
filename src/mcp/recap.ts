@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
-import { orientationBundle } from "../../core/projects/session.ts";
-import { recapFormat } from "../../core/shared/guidance.ts";
+import { orientationBundle } from "../core/projects/session.ts";
+import { recapFormat } from "../core/shared/guidance.ts";
 
 export { recapFormat };
 

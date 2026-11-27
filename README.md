@@ -43,14 +43,14 @@ npm ci
 
 Choose the integration you need:
 
-- **Pi — try in one session:** `pi -e "$CONTEXT_ROOT/src/adapters/pi/index.ts"`. See the [Pi guide](src/adapters/pi/README.md#installation) for a persistent install.
+- **Pi — try in one session:** `pi -e "$CONTEXT_ROOT/src/pi/index.ts"`. See the [Pi guide](src/pi/README.md#installation) for a persistent install.
 - **Antigravity — register the plugin:**
   ```sh
   mkdir -p "$HOME/.gemini/config/plugins"
   ln -s "$CONTEXT_ROOT/src/antigravity" "$HOME/.gemini/config/plugins/context"
   ```
   See the [plugin guide](src/antigravity/README.md) for host configuration.
-- **Other MCP clients — configure this stdio command:** `node "$CONTEXT_ROOT/src/adapters/mcp/server.ts"`. See the [MCP guide](src/adapters/mcp/README.md#configuration) for session configuration.
+- **Other MCP clients — configure this stdio command:** `node "$CONTEXT_ROOT/src/mcp/server.ts"`. See the [MCP guide](src/mcp/README.md#configuration) for session configuration.
 
 ## Development
 

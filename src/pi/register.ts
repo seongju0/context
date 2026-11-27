@@ -18,7 +18,7 @@ import {
   statuses,
   type Changes,
   type Todo,
-} from "../../core/projects/state.ts";
+} from "../core/projects/state.ts";
 import {
   checkpoint,
   configuredRoot,
@@ -27,16 +27,12 @@ import {
   locate,
   readKnown,
   type Located,
-} from "../../core/projects/storage.ts";
-import {
-  readArtifactLines,
-  readArtifactPage,
-  saveArtifact,
-} from "../../core/projects/artifacts.ts";
-import { pageResult, PAGE_CHARS } from "../../core/shared/retrieval.ts";
-import { searchKnowledge } from "../../core/projects/project-search.ts";
-import { readRecordPage } from "../../core/projects/records.ts";
-import { tighten, type TighteningInput } from "../../core/projects/tightening.ts";
+} from "../core/projects/storage.ts";
+import { readArtifactLines, readArtifactPage, saveArtifact } from "../core/projects/artifacts.ts";
+import { pageResult, PAGE_CHARS } from "../core/shared/retrieval.ts";
+import { searchKnowledge } from "../core/projects/project-search.ts";
+import { readRecordPage } from "../core/projects/records.ts";
+import { tighten, type TighteningInput } from "../core/projects/tightening.ts";
 import {
   compact,
   guidance,
@@ -44,7 +40,7 @@ import {
   resumeBundle,
   selectionEntry,
   summary,
-} from "../../core/projects/session.ts";
+} from "../core/projects/session.ts";
 import { syncLinear } from "./linear.ts";
 import { recap, recapFormat, recapRequest } from "./recap.ts";
 import {
@@ -52,9 +48,9 @@ import {
   dependencyView,
   dependencyState,
   prerequisites,
-} from "../../core/projects/dependencies.ts";
-import { validateContextInput, contextOperation } from "../../core/discovery/discovery.ts";
-import { validateKnowledgeInput, knowledgeOperation } from "../../core/knowledge/library.ts";
+} from "../core/projects/dependencies.ts";
+import { validateContextInput, contextOperation } from "../core/discovery/discovery.ts";
+import { validateKnowledgeInput, knowledgeOperation } from "../core/knowledge/library.ts";
 import {
   writeLink,
   writeReference,
@@ -62,8 +58,8 @@ import {
   linkHistory,
   readLink,
   validateLinkInput,
-} from "../../core/links/links.ts";
-import { withRead } from "../../core/shared/database.ts";
+} from "../core/links/links.ts";
+import { withRead } from "../core/shared/database.ts";
 import {
   artifactUpsertReceipt,
   checkpointReceipt,
@@ -71,9 +67,9 @@ import {
   projectMetadata,
   tightenReceipt,
   validateArtifactUpsertParams,
-} from "../../core/shared/receipts.ts";
-import { preflightOperation, type Authority } from "../../core/shared/operations.ts";
-import { discoverySummary, search } from "../../core/projects/search.ts";
+} from "../core/shared/receipts.ts";
+import { preflightOperation, type Authority } from "../core/shared/operations.ts";
+import { discoverySummary, search } from "../core/projects/search.ts";
 import {
   anchorEntry,
   contextType,

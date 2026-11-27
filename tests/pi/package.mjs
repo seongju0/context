@@ -36,7 +36,7 @@ try {
   const { discoverAndLoadExtensions } = await import(
     pathToFileURL(join(packageRoot, "dist/core/extensions/loader.js"))
   );
-  const expectedEntry = await realpath(join(repoRoot, "src/adapters/pi/index.ts"));
+  const expectedEntry = await realpath(join(repoRoot, "src/pi/index.ts"));
 
   // 1. Discover via repository-root symlink (uses package.json pi.extensions)
   const agentRepoLink = join(scratch, "agent-repo-link");
@@ -49,11 +49,11 @@ try {
   assert.deepEqual([...loadedFromRepo.extensions[0].tools.keys()].sort(), expectedTools);
   assert.deepEqual([...loadedFromRepo.extensions[0].commands.keys()].sort(), ["context"]);
 
-  // 2. Discover via src/adapters/pi symlink (direct index.ts + adjacent delegation.ts & reader.ts)
+  // 2. Discover via src/pi symlink (direct index.ts + adjacent delegation.ts & reader.ts)
   const agentAdapterLink = join(scratch, "agent-adapter-link");
   await mkdir(join(agentAdapterLink, "extensions"), { recursive: true });
   const linkedAdapter = join(agentAdapterLink, "extensions", "context");
-  await symlink(join(repoRoot, "src/adapters/pi"), linkedAdapter);
+  await symlink(join(repoRoot, "src/pi"), linkedAdapter);
   const loadedFromAdapter = await discoverAndLoadExtensions([], scratch, agentAdapterLink);
   assert.deepEqual(loadedFromAdapter.errors, []);
   assert.equal(loadedFromAdapter.extensions.length, 1);

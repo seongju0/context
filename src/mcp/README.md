@@ -1,10 +1,10 @@
-# Stdio MCP Adapter (`src/adapters/mcp/`)
+# Stdio MCP Adapter (`src/mcp/`)
 
 Host-agnostic Model Context Protocol server (`@modelcontextprotocol/sdk`) exposing the 11 host-independent Context tools over stdio. Used by the Antigravity plugin and any generic MCP client.
 
 ## Configuration
 
-After [preparing the checkout](../../../README.md#installation), configure your MCP client to run `node /absolute/path/to/context/src/adapters/mcp/server.ts` over stdio using Node.js 26+. The client owns process startup and reconnection; the server is not an HTTP endpoint.
+After [preparing the checkout](../../README.md#installation), configure your MCP client to run `node /absolute/path/to/context/src/mcp/server.ts` over stdio using Node.js 26+. The client owns process startup and reconnection; the server is not an HTTP endpoint.
 
 | Variable              | Default                                                                             | Purpose                                                                        |
 | --------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
@@ -12,7 +12,7 @@ After [preparing the checkout](../../../README.md#installation), configure your 
 | `CONTEXT_SESSION_ID`  | Process-local `mcp-<uuid>` for a generic client                                     | Explicit conversation identity; use distinct IDs for independent conversations |
 | `CONTEXT_HOST`        | `mcp`; `antigravity` in the plugin                                                  | Host guidance and eligibility for Antigravity workspace-pointer fallback       |
 
-[Store configuration](../../core/README.md#storage-configuration) applies to every host. Sharing the database does not mean sharing conversation identity; see the isolation rules below.
+[Store configuration](../core/README.md#storage-configuration) applies to every host. Sharing the database does not mean sharing conversation identity; see the isolation rules below.
 
 ## Request Pipeline
 

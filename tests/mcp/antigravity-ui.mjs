@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { checkpoint, create } from "../../src/core/projects/storage.ts";
 import { writeReference } from "../../src/core/links/links.ts";
-import { loadSession } from "../../src/adapters/mcp/session-store.ts";
+import { loadSession } from "../../src/mcp/session-store.ts";
 import { formatStatusLine } from "../../src/antigravity/statusline.ts";
 import {
   createSidecarServer,

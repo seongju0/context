@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { checkpoint, create } from "../../src/core/projects/storage.ts";
 import { resumeBundle } from "../../src/core/projects/session.ts";
-import { loadSession, saveSession } from "../../src/adapters/mcp/session-store.ts";
+import { loadSession, saveSession } from "../../src/mcp/session-store.ts";
 
 const repoRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const pluginDir = join(repoRoot, "src/antigravity");

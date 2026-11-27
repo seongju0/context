@@ -22,7 +22,7 @@ writeFileSync(
 
 const transport = new StdioClientTransport({
   command: process.execPath,
-  args: [join(repoRoot, "src/adapters/mcp/server.ts")],
+  args: [join(repoRoot, "src/mcp/server.ts")],
   env: {
     ...process.env,
     CONTEXT_STORE_PATH: store,
@@ -355,7 +355,7 @@ try {
       }),
     ].join("\n") + "\n",
   );
-  const { registerWorkspaceSession } = await import("../../src/adapters/mcp/session-store.ts");
+  const { registerWorkspaceSession } = await import("../../src/mcp/session-store.ts");
   process.env.CONTEXT_SESSION_DIR = sessions;
   registerWorkspaceSession("conv-A", { cwd: scratch, transcriptPath: agyTranscript });
   registerWorkspaceSession("conv-B", { cwd: scratch });
@@ -405,7 +405,7 @@ try {
   delete genericEnv.CONTEXT_SESSION_ID;
   const genericTransport = new StdioClientTransport({
     command: process.execPath,
-    args: [join(repoRoot, "src/adapters/mcp/server.ts")],
+    args: [join(repoRoot, "src/mcp/server.ts")],
     cwd: scratch,
     env: genericEnv,
   });
