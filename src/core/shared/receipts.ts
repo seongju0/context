@@ -2,6 +2,7 @@
  * Tool-receipt formatting, artifact-upsert validation, and DB-backed link metadata
  * enrichment shared by Pi and MCP adapters to prevent response-shape drift.
  */
+import { externalLinkId } from "../projects/external-links.ts";
 import { withRead } from "./database.ts";
 import { projectLinks, projectLinkSummary } from "../links/links.ts";
 import { evidenceId, type Changes, type Todo } from "../projects/state.ts";
@@ -41,7 +42,16 @@ export function checkpointReceipt<
     baseRevision === undefined
       ? []
       : (changes.evidence?.add ?? []).map((_, ordinal) => evidenceId(id, baseRevision, ordinal));
-  const evidenceReceipt = evidenceIds.length ? { evidence_ids: evidenceIds } : {};
+  const externalLinkIds =
+    baseRevision === undefined
+      ? []
+      : (changes.external_links?.add ?? []).map((_, ordinal) =>
+          externalLinkId(id, baseRevision, ordinal),
+        );
+  const evidenceReceipt = {
+    ...(evidenceIds.length ? { evidence_ids: evidenceIds } : {}),
+    ...(externalLinkIds.length ? { external_link_ids: externalLinkIds } : {}),
+  };
   const full = { ...updated, ...evidenceReceipt };
   const display = {
     saved: true,

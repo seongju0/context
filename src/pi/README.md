@@ -1,6 +1,6 @@
 # Pi Adapter (`src/pi/`)
 
-In-process Pi extension registering the 12 Context tools, `/context` command, prompt-cache-stable brief anchoring, compaction preservation, and scoped subagent artifact reader. Session tasks (`task` / `/task`) are decoupled.
+In-process Pi extension registering the 11 Context tools, `/context` command, prompt-cache-stable brief anchoring, compaction preservation, and scoped subagent artifact reader. Session tasks (`task` / `/task`) are decoupled.
 
 ## Installation
 
@@ -30,7 +30,7 @@ Pi Startup / Discovery
           │
           ▼
   Pi calls default export: contextExtension(pi: ExtensionAPI)
-    ├─ pi.registerTool(...)       12 tools (context*, context_project*, context_knowledge, context_link)
+    ├─ pi.registerTool(...)       11 tools (context*, context_project*, context_knowledge, context_link)
     ├─ pi.registerCommand(...)    /context chat-first command
     ├─ pi.on(...)                 11 lifecycle hooks (session, context projection, turn_end, compaction)
     └─ ctx.ui.*                   statusline footer ("todo"), confirm/select dialogs, notifications
@@ -39,6 +39,8 @@ Pi Startup / Discovery
 - **State ownership:** Attachment (`todo-selection-v1`), anchors (`todo-context-anchor-v1`), compaction markers (`todo-compaction-v1`), and preservation receipts (`todo-preservation-receipt-v1`) are appended to Pi's own session journal via `pi.appendEntry()`. Project data lives in SQLite (`context.sqlite`).
 - **Compaction boundary:** Pi remains the compaction owner. Context only appends preservation focus to `event.preparation` in `session_before_compact` and reloads the brief on the next normal request after `session_compact`.
 - **Subagent integration:** Pi's `subagent` extension imports `delegation.ts` (to prepare/validate grants in the parent) and generates a per-child wrapper pointing at `realpath(reader.ts)`, which Pi loads into the child RPC process instead of the full `index.ts`.
+
+External relationships use the same checkpoint `external_links` metadata contract as MCP; see [external project links](../core/README.md#external-project-links). The provider executor and `/context sync` are retired (sync reports an explicit diagnostic, never selects a project). Existing authorized tools and host/agent policy own external reads/writes and confirmations, not Context. API2 refreshes old anchored briefs through the existing lifecycle without rewriting journals, selection IDs or task state.
 
 ## Request & Lifecycle Flow
 
@@ -85,12 +87,11 @@ Parent (Pi)                               Child Subagent (isolated Pi RPC)
 | Module            | Responsibility                                                                                                |
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
 | `index.ts`        | Public Pi extension entry point                                                                               |
-| `register.ts`     | Tool registrations (12 tools), `/context` command, Pi lifecycle hooks, `ctx.ui` confirmations & status footer |
+| `register.ts`     | Tool registrations (11 tools), `/context` command, Pi lifecycle hooks, `ctx.ui` confirmations & status footer |
 | `context.ts`      | Anchor-based message projection (`projectContext`, `hasMissingAnchor`, pre-boundary thinking stripping)       |
 | `compaction.ts`   | Compaction summary focus injection, preservation request/receipt cycle tracking, pending reconciliation       |
 | `recap.ts`        | Combines `core/session.orientationBundle` with Pi active-branch excerpts (`journal.ts`)                       |
 | `journal.ts`      | Normalizes Pi `SessionEntry` items into bounded excerpts + `pi-history:v1/...` refs                           |
-| `linear.ts`       | Optional cross-tool Linear MCP sync (`ctx.executeTool("linear__*")`) + interactive write confirmation         |
 | `render.ts`       | Pi TUI custom result cards for `context_project` and `context_project_checkpoint`                             |
 | `status-style.ts` | Shared TUI status badges, label sanitization (`cleanLabel`), and card container                               |
 | `delegation.ts`   | Public re-export of `src/core/projects/delegation.ts` for adjacent Pi consumers                               |

@@ -3,6 +3,7 @@
  * and transactional project CRUD (`create`, `list`, `locate`, `mutate`, `checkpoint`).
  */
 import { createHash } from "node:crypto";
+import { externalUrl, rejectRetiredLinear } from "./external-links.ts";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -49,9 +50,17 @@ export async function list(root: string): Promise<Located[]> {
   return withRead(root, readRows);
 }
 function select(rows: Located[], selector: string): Located {
+  let url: string | undefined;
+  try {
+    url = externalUrl(selector);
+  } catch {
+    /* Not a URL selector. */
+  }
   const exact = rows.filter(
     (row) =>
-      row.todo.id === selector || row.todo.title === selector || row.todo.linear?.url === selector,
+      row.todo.id === selector ||
+      row.todo.title === selector ||
+      row.todo.external_links.some((link) => externalUrl(link.url) === url),
   );
   const candidates = exact.length ? exact : rows.filter((row) => row.todo.id.startsWith(selector));
   if (candidates.length !== 1)
@@ -182,6 +191,7 @@ export async function checkpoint(
   session_id: string,
   signal?: AbortSignal,
 ) {
+  rejectRetiredLinear(changes);
   rejectRetiredCurrentState(changes);
   return withWrite(
     root,

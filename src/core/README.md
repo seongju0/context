@@ -27,13 +27,13 @@ flowchart TD
   O -. "guards mutations" .-> L
 ```
 
-## SQLite Schema 2 / Project 3 Invariants
+## SQLite Schema 3 / Project 4 Invariants
 
-> **Do not break compatibility constants:** `shared/database.ts` validates exact DDL equality against `sqlite_schema`, `PRAGMA user_version = 2`, `PRAGMA journal_mode = wal`, `store_metadata.application = "pi-todo"`, and `store_metadata.context_model = "3"`. Renaming `"pi-todo"` or altering DDL breaks existing stores.
+> **Do not break compatibility constants:** `shared/database.ts` validates exact DDL equality against `sqlite_schema`, `PRAGMA user_version = 3`, `PRAGMA journal_mode = wal`, `store_metadata.application = "pi-todo"`, and `store_metadata.context_model = "4"`. Renaming `"pi-todo"` or altering DDL breaks existing stores.
 
 | Table                                       | Responsibility                                                            |
 | ------------------------------------------- | ------------------------------------------------------------------------- |
-| `owners`                                    | Canonical Project JSON (`version: 3`, `type: "project"`) keyed by UUID    |
+| `owners`                                    | Canonical Project JSON (`version: 4`, `type: "project"`) keyed by UUID    |
 | `artifact_revisions`                        | Immutable `(owner_id, version)` UTF-8/binary artifact body BLOBs          |
 | `retained_legacy_files`                     | Preserved unknown files from legacy JSON imports (read-only archive)      |
 | `knowledge_entries` / `knowledge_revisions` | Current pointer + immutable revision history for reusable knowledge       |
@@ -41,7 +41,50 @@ flowchart TD
 | `context_operations`                        | `(session_id, key)` digest + result cache for idempotent mutation retries |
 | `store_metadata`                            | Schema/application/origin/fingerprint markers                             |
 
-Historical JSON roots and schema1 databases are no longer imported or upgraded. Existing schema2 stores retain their archive bytes and migrated provenance. Unsupported roots and incomplete-cutover markers are rejected rather than initialized as empty stores. Use `CONTEXT_STORE_PATH` for configuration; `PI_TODO_PATH` is no longer read.
+Historical JSON roots and schema1 databases are no longer imported or upgraded. Schema2 stores require the explicit all-owner upgrade below; ordinary reads/writes reject them. Unsupported roots and incomplete-cutover markers are rejected rather than initialized as empty stores. Use `CONTEXT_STORE_PATH` for configuration; `PI_TODO_PATH` is no longer read.
+
+## External project links
+
+Project4 has `external_links: []`, separate from internal associations, required context references and ordinary reference strings. Context stores metadata; the agent uses an existing authorized external tool to inspect or act, then checkpoints useful observations. No URL fetch, provider dispatch, polling, status mapping or remote write occurs inside Context. A link grants no authority. Partial tracking coverage cannot justify completing a broader external item from this project's progress; broader actions require separate authorization, full-scope review and the external tool's protections.
+
+Use the existing checkpoint tool, for example:
+
+```json
+{
+  "external_links": {
+    "add": [
+      {
+        "url": "https://tracker.example/items/42",
+        "label": "Routing scope",
+        "kind": "tracking",
+        "coverage": "partial"
+      }
+    ]
+  }
+}
+```
+
+Adds return `external_link_ids` in full and compact receipts. Update/remove by stable ID; there is no bulk replacement. Each array and the final collection are bounded to 30. URLs are absolute HTTP(S), at most 2000 characters, without credentials; never store reusable access tokens. Labels are nonblank, at most 300 characters. Tracking requires whole/partial coverage; reference forbids it. Canonical URL identity detects duplicates and supports project selectors without changing the supplied URL. Shared URLs across projects are allowed and make URL selection ambiguous.
+
+Updates preserve omitted scalars. An observation replaces the whole object; null clears it. A changed canonical URL clears old observations unless replaced in the same patch. Changing to reference drops old tracking coverage; changing to tracking requires coverage in that patch. Observation status/status_type are opaque labels (at most 100 characters); newly supplied observed_at values require a complete date-time with a timezone (for example, `2025-01-01T00:00:00Z`). Historical parseable snapshot dates are preserved unchanged and remain readable. Missing time means unknown freshness, never now. After uncertain remote effects, or remote success followed by failed checkpointing, inspect remote state before retrying: a failed memory save never justifies repeating a remote write. Missing/ambiguous tools require disclosure, not guessed tool names or connectors.
+
+New-format retries succeed only while the last checkpoint slot retains the same key/session/original changes digest, including after non-checkpoint mutations retaining that slot. A later checkpoint overwrites the slot. All retired `changes.linear` requests reject, even exact previously accepted retries: reread current state and recover with the new interface.
+
+## Explicit schema2 upgrade
+
+This is a separately coordinated maintenance operation, **not** part of ordinary reads or installation. Identify every affected Pi/MCP/direct-core writer and in-flight hook, let active turns finish, and obtain specific permission to gracefully drain/close or restart obsolete store-using code. Schema checks fence newly opened old clients, not already-open connections writing non-owner tables. Do not interrupt active turns, replace the database inode/path, or assume BEGIN IMMEDIATE fences future stale writers. If writers cannot be identified/drained, cutover is blocked.
+
+Node26+ commands require an explicit existing target (directory or .sqlite/.db file, including an explicitly named current todo.sqlite):
+
+```sh
+node src/core/cli/migrate-external-links.ts inspect --root ROOT
+node src/core/cli/migrate-external-links.ts apply --root ROOT --backup ABSENT_OUTSIDE_STORE_FILE --apply
+node src/core/cli/migrate-external-links.ts verify --root ROOT --backup PREIMAGE_FILE
+```
+
+Inspect validates exact schema2/Project3 documents and all owner statuses, references, graph, artifact pointers and FKs. Valid old URLs longer than 2000 block the entire migration and report affected IDs only; separately resolve source data, never truncate/omit/grandfather it. Apply reserves a private absent backup outside the resolved source directory, uses SQLite's WAL-consistent backup API, validates the preimage, then compares full logical fingerprints under BEGIN IMMEDIATE before atomically converting every owner. It changes only model3->4 and linear->external_links in owner values, retains application="pi-todo", and records namespaced migration provenance. Revisions, times, IDs, receipts and protected history/BLOB bytes remain unchanged. Old snapshots become tracking observations without invented dates; unlinked owners get an empty collection.
+
+Failure before commit rolls back; keep the diagnostic preimage and inspect before retrying. Already-target apply validates and returns already_migrated without reserving a backup or rewriting anything. Verify is an immediate migration-only preservation check: later legitimate writes invalidate that comparison, not the store. Never auto-restore/reapply after a mismatch or lost response; forward repair is the default after new writes. Resume only upgraded clients after verification. Pi API2 refreshes old anchored briefs through existing handling; MCP requires client reconnect and normal context refresh. Journals, task JSON, orientation envelope2/anchor2, database identity and Pi saved tags are not migrated here. Historical documents may retain old names as evidence, never callable contracts.
 
 ## Folder Structure & Module Ownership
 

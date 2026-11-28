@@ -29,6 +29,59 @@ export const retiredCurrentState: JsonSchema = {
   description: "RETIRED: always rejected; use evidence add/update/remove",
 };
 
+const observationSchema = {
+  ...obj({
+    status: { ...str(100), pattern: "\\S" },
+    status_type: { ...str(100), pattern: "\\S" },
+    observed_at: { type: "string", format: "date-time" },
+  }),
+  minProperties: 1,
+};
+const linkFields = {
+  url: { ...str(), format: "uri" },
+  label: { ...str(300), pattern: "\\S" },
+  kind: enumOf(["tracking", "reference"]),
+  coverage: enumOf(["whole", "partial"]),
+  observation: observationSchema,
+};
+export const externalLinksSchema = obj({
+  add: {
+    type: "array",
+    maxItems: 30,
+    items: {
+      anyOf: [
+        obj({ ...linkFields, kind: enumOf(["tracking"]) }, ["url", "label", "kind", "coverage"]),
+        obj(
+          {
+            url: linkFields.url,
+            label: linkFields.label,
+            kind: enumOf(["reference"]),
+            observation: observationSchema,
+          },
+          ["url", "label", "kind"],
+        ),
+      ],
+    },
+  },
+  update: {
+    type: "array",
+    maxItems: 30,
+    items: {
+      ...obj(
+        {
+          ...linkFields,
+          id,
+          coverage: { anyOf: [linkFields.coverage, { type: "null" }] },
+          observation: { anyOf: [observationSchema, { type: "null" }] },
+        },
+        ["id"],
+      ),
+      minProperties: 2,
+    },
+  },
+  remove: { type: "array", maxItems: 30, items: id, uniqueItems: true },
+});
+
 export const changesSchema = obj({
   title: str(300),
   outcome: str(3000),
@@ -57,7 +110,7 @@ export const changesSchema = obj({
     items: obj({ id, text: str(), resolution: str() }, ["text"]),
     maxItems: 80,
   },
-  linear: obj({ url: str(), coverage: enumOf(["whole", "partial"]) }, ["url", "coverage"]),
+  external_links: externalLinksSchema,
   approval_evidence: str(1000),
 });
 
@@ -291,28 +344,32 @@ export const toolSchemas = {
     },
     ["action", "id"],
   ),
-
-  context_project_linear: obj(
-    {
-      id,
-      revision,
-      target_status: str(100),
-    },
-    ["id", "revision"],
-  ),
 } as const;
 
-/** Tool names exposed by the MCP server (all core tools except Pi-only Linear sync). */
-export const mcpToolNames: ReadonlySet<string> = new Set(
-  Object.keys(toolSchemas).filter((name) => name !== "context_project_linear"),
-);
+/** Both hosts expose the same Context tools. */
+export const mcpToolNames: ReadonlySet<string> = new Set(Object.keys(toolSchemas));
 
 export function validateSchema(schema: JsonSchema, value: unknown, path = "input"): void {
   if (!schema || typeof schema !== "object") return;
   if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
     throw new Error(`${path} must be one of: ${schema.enum.join(", ")}`);
   }
+  if (Array.isArray(schema.anyOf)) {
+    for (const option of schema.anyOf) {
+      try {
+        validateSchema(option as JsonSchema, value, path);
+        return;
+      } catch {
+        /* Try the next alternative. */
+      }
+    }
+    throw new Error(`${path} does not match an accepted shape`);
+  }
   const type = schema.type;
+  if (type === "null") {
+    if (value !== null) throw new Error(`${path} must be null`);
+    return;
+  }
   if (type === "string") {
     if (typeof value !== "string") throw new Error(`${path} must be a string`);
     if (typeof schema.minLength === "number" && value.length < schema.minLength)
@@ -358,6 +415,11 @@ export function validateSchema(schema: JsonSchema, value: unknown, path = "input
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new Error(`${path} must be an object`);
     const record = value as Record<string, unknown>;
+    if (
+      typeof schema.minProperties === "number" &&
+      Object.keys(record).length < schema.minProperties
+    )
+      throw new Error(`${path} has too few fields`);
     const properties = (schema.properties ?? {}) as Record<string, JsonSchema>;
     if (Array.isArray(schema.required)) {
       for (const req of schema.required as string[]) {

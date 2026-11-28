@@ -25,7 +25,6 @@ const expectedTools = [
   "context_project_ack",
   "context_project_artifact",
   "context_project_checkpoint",
-  "context_project_linear",
   "context_project_recap",
   "context_project_record",
   "context_project_search",

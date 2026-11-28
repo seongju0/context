@@ -1,4 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  applyExternalLinks,
+  validateExternalLinks,
+  rejectRetiredLinear,
+  type ExternalLink,
+  type ExternalLinkChanges,
+} from "./external-links.ts";
+
+export type { ExternalLink, ExternalLinkChanges } from "./external-links.ts";
 
 export const statuses = ["todo", "in_progress", "done", "canceled"] as const;
 export type Status = (typeof statuses)[number];
@@ -29,7 +38,7 @@ export type ContextPolicy = {
 export type Evidence = { id: string; text: string };
 export type EvidenceChanges = { add?: string[]; update?: Evidence[]; remove?: string[] };
 export type Todo = {
-  version: 3;
+  version: 4;
   id: string;
   type: "project";
   title: string;
@@ -48,13 +57,7 @@ export type Todo = {
   references: string[];
   artifacts: Artifact[];
   context_policy?: ContextPolicy;
-  linear?: {
-    url: string;
-    coverage: "whole" | "partial";
-    status?: string;
-    status_type?: string;
-    refreshed_at?: string;
-  };
+  external_links: ExternalLink[];
   last_checkpoint?: {
     key: string;
     digest: string;
@@ -112,7 +115,7 @@ export type Changes = Partial<
   evidence?: EvidenceChanges;
   decisions?: Array<Omit<Decision, "id"> & { id?: string }>;
   questions?: Array<{ id?: string; text: string; resolution?: string }>;
-  linear?: { url: string; coverage: "whole" | "partial" };
+  external_links?: ExternalLinkChanges;
   approval_evidence?: string;
 };
 export const artifactPathPattern = /^artifacts\/[a-f0-9-]+-\d+\.md$/;
@@ -137,21 +140,6 @@ function keys(value: unknown, allowed: string[]) {
     Object.keys(value).some((key) => !allowed.includes(key))
   )
     throw new Error("Invalid or unknown fields");
-}
-export function linearUrl(url: string): string {
-  const parsed = new URL(url);
-  if (
-    parsed.protocol !== "https:" ||
-    parsed.hostname !== "linear.app" ||
-    parsed.username ||
-    parsed.password ||
-    parsed.port ||
-    parsed.search ||
-    parsed.hash ||
-    !/^\/[^/]+\/issue\/[A-Z][A-Z0-9]*-\d+\/[^/]+\/?$/.test(parsed.pathname)
-  )
-    throw new Error("Use a full https://linear.app/<workspace>/issue/<ID>/<slug> URL");
-  return parsed.href;
 }
 function derivedId(...parts: Array<string | number>): string {
   const hex = createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 32);
@@ -181,7 +169,7 @@ function validateEvidence(rows: unknown): asserts rows is Evidence[] {
     throw new Error("Duplicate evidence IDs");
 }
 export function validate(source: Todo): Todo {
-  if (source.version !== 3)
+  if (source.version !== 4)
     throw new Error("Unsupported project model; historical inputs are retired");
   requireId(source.id);
   const todo = source;
@@ -203,7 +191,7 @@ export function validate(source: Todo): Todo {
     "references",
     "artifacts",
     "context_policy",
-    "linear",
+    "external_links",
     "last_checkpoint",
     "context_refs",
     "legacy",
@@ -328,19 +316,7 @@ export function validate(source: Todo): Todo {
       cursor = todo.decisions.find((row) => row.id === cursor?.supersedes);
     }
   }
-  if (todo.linear) {
-    keys(todo.linear, ["url", "coverage", "status", "status_type", "refreshed_at"]);
-    linearUrl(todo.linear.url);
-    if (!["whole", "partial"].includes(todo.linear.coverage))
-      throw new Error("Invalid issue coverage");
-    if (todo.linear.status !== undefined) text(todo.linear.status, 100);
-    if (todo.linear.status_type !== undefined) text(todo.linear.status_type, 100);
-    if (
-      todo.linear.refreshed_at !== undefined &&
-      !Number.isFinite(Date.parse(todo.linear.refreshed_at))
-    )
-      throw new Error("Invalid Linear refresh timestamp");
-  }
+  validateExternalLinks(todo.external_links);
   if (todo.last_checkpoint) {
     keys(todo.last_checkpoint, ["key", "digest", "session_id", "at", "base_revision"]);
     if (
@@ -361,7 +337,8 @@ export function createTodo(type: "simple" | "project", title: string, outcome: s
   if (!["simple", "project"].includes(type)) throw new Error("Invalid project type");
   const now = new Date().toISOString();
   return validate({
-    version: 3,
+    version: 4,
+    external_links: [],
     id: randomUUID(),
     type: "project",
     context_refs: [],
@@ -380,6 +357,7 @@ export function createTodo(type: "simple" | "project", title: string, outcome: s
   });
 }
 export function applyChanges(todo: Todo, changes: Changes): Todo {
+  rejectRetiredLinear(changes);
   rejectRetiredCurrentState(changes);
   keys(changes, [
     "title",
@@ -390,7 +368,7 @@ export function applyChanges(todo: Todo, changes: Changes): Todo {
     "references",
     "decisions",
     "questions",
-    "linear",
+    "external_links",
     "approval_evidence",
   ]);
   if (changes.approval_evidence !== undefined) text(changes.approval_evidence, 1000);
@@ -435,11 +413,13 @@ export function applyChanges(todo: Todo, changes: Changes): Todo {
   }
   for (const key of ["title", "outcome", "status", "depends_on", "references"] as const)
     if (changes[key] !== undefined) (next as any)[key] = structuredClone(changes[key]);
-  if (changes.linear)
-    next.linear =
-      changes.linear.url === todo.linear?.url
-        ? { ...todo.linear, ...changes.linear }
-        : { ...changes.linear };
+  if (changes.external_links !== undefined)
+    next.external_links = applyExternalLinks(
+      todo.external_links,
+      changes.external_links,
+      todo.id,
+      todo.revision,
+    );
   for (const patch of changes.decisions ?? []) {
     const id = patch.id ?? randomUUID();
     const index = next.decisions.findIndex((row) => row.id === id);

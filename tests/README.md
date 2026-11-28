@@ -68,7 +68,7 @@ Pi tests control UI responses, context usage, and host events to make these scen
 
 ## Keep the proof useful
 
-- **Mock external effects, not the behavior being proved.** UI choices, clocks, and Linear responses may be controlled; internal validation, orchestration, writes, and downstream decisions should execute when the scenario claims to cover them.
+- **Mock external effects, not the behavior being proved.** UI choices, clocks, and genuinely external responses may be controlled; internal validation, orchestration, writes, and downstream decisions should execute when the scenario claims to cover them. External-link scenarios exercise metadata checkpoints and assert no provider dispatch, rather than mocking a provider executor that no longer exists.
 - **Make the regression concrete.** Name the plausible wrong behavior that would fail an assertion. Check returned results, persisted state, and subsequent consumers rather than helper-call counts, source text, or private function layout.
 - **Add coverage only for a distinct gap.** A small focused test is useful when complex logic has a meaningful outcome the workflow scenarios miss; it is not required for every helper or refactor. Preserve existing security, rollback, compatibility, and retry protection before consolidating tests.
 - **Keep fixtures minimal and synthetic.** Prefer API-created state. Direct SQLite setup is appropriate for a controlled unsupported/corrupt starting state, but label that injection and let the real operation decide the outcome.

@@ -79,6 +79,21 @@ function allContent(input) {
   return { text: result, first };
 }
 try {
+  // Continue the existing knowledge/link/replay journey through an explicitly migrated store.
+  const { project3Fixture } = await import("./fixtures/project3.mjs");
+  const { applyExternalLinksMigration } = await import("../../src/core/shared/migrations.ts");
+  const frozen = project3Fixture(join(root, "context.sqlite"));
+  frozen.db.close();
+  await applyExternalLinksMigration(root, join(scratch, "library-preimage.sqlite"));
+  assert.equal(
+    withRead(
+      root,
+      (db) =>
+        db.prepare("SELECT result FROM context_operations WHERE session_id='old-session'").get()
+          .result,
+    ),
+    frozen.operationResult,
+  );
   // K1: strict pure validators precede any reads/approval; no UI/evidence is not authority.
   for (const input of [
     { action: "create", fields: fields("bad"), key: "k", id: randomUUID() },

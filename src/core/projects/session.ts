@@ -20,7 +20,7 @@ export const summary = (item: Located) => ({
   status: item.todo.status,
   revision: item.todo.revision,
   parent_id: null,
-  linear: item.todo.linear,
+  external_links: item.todo.external_links,
   depends_on: item.todo.depends_on,
 });
 export function compact(todo: Todo) {

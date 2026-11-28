@@ -146,7 +146,7 @@ const toolDefinitions = [
   {
     name: "context_project_checkpoint",
     description:
-      "Commit related high-signal explanatory understanding atomically: intent, causal findings, choices with reasons/rejected alternatives, scope, nonobvious constraints, uncertainty and consequential completion implications. Read current_state.evidence as {id,text}; write evidence {add,update:[{id,text}],remove:[id]}. current_state writes are retired and rejected. Requires current revision and unique retry key. Approved decisions or changed outcomes require approval_evidence quoting explicit current-conversation user approval.",
+      "Commit related high-signal explanatory understanding atomically: intent, causal findings, choices with reasons/rejected alternatives, scope, nonobvious constraints, uncertainty and consequential completion implications. Read current_state.evidence as {id,text}; write evidence {add,update:[{id,text}],remove:[id]}. current_state writes are retired and rejected. external_links uses explicit add/update/remove (at most 30), returning external_link_ids for adds. Tracking requires whole/partial coverage; references forbid it. Omitted fields preserve; observation is whole-object replacement, null clears; changed canonical URL clears old observations unless replaced. Metadata and observations never dispatch external tools or change local status from external labels; links grant no external authority. Requires current revision and unique retry key. Approved decisions or changed outcomes require approval_evidence quoting explicit current-conversation user approval.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_checkpoint),
   },
   {

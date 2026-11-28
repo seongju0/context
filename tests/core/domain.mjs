@@ -1,4 +1,4 @@
-// Actual schema2/Project3 domain proof. All state is synthetic and private before any source import.
+// Current schema3/Project4 domain and explicit frozen schema2 migration proof. All state is synthetic and private before any source import.
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +19,8 @@ const links = await import("../../src/core/links/links.ts");
 const session = await import("../../src/core/projects/session.ts");
 const knowledge = await import("../../src/core/projects/project-search.ts");
 const records = await import("../../src/core/projects/records.ts");
+const { project3Fixture } = await import("./fixtures/project3.mjs");
+const migrations = await import("../../src/core/shared/migrations.ts");
 const authority = {
   session_id: "synthetic-session",
   approval_evidence: "Synthetic test scoped maintenance request",
@@ -209,6 +211,218 @@ try {
     /abort/i,
   );
   wal.close();
+  // Explicit all-owner cutover preserves history, receipts and old prevalidated connections.
+  const migrationFile = join(scratch, "migration", "context.sqlite");
+  const oldFixture = project3Fixture(migrationFile);
+  const preimage = join(scratch, "preimage.sqlite");
+  const oldFingerprint = migrations.logicalFingerprint(oldFixture.db);
+  assert.equal(migrations.inspectExternalLinks(migrationFile).owners, 4);
+  await assert.rejects(storage.list(migrationFile), /explicit/);
+  // Mismatch and injected abort both roll back without schema or value changes.
+  assert.throws(() => migrations.upgradeSchema2InTransaction(oldFixture.db, "bad"), /fingerprint/);
+  assert.equal(migrations.logicalFingerprint(oldFixture.db), oldFingerprint);
+  const abort = new AbortController();
+  abort.abort();
+  assert.throws(
+    () => migrations.upgradeSchema2InTransaction(oldFixture.db, oldFingerprint, abort.signal),
+    /abort/i,
+  );
+  assert.equal(migrations.logicalFingerprint(oldFixture.db), oldFingerprint);
+  let cancellationChecks = 0;
+  assert.throws(
+    () =>
+      migrations.upgradeSchema2InTransaction(oldFixture.db, oldFingerprint, {
+        throwIfAborted() {
+          if (++cancellationChecks === 2) throw new Error("Injected cancellation before commit");
+        },
+      }),
+    /Injected cancellation/,
+  );
+  assert.equal(cancellationChecks, 2);
+  assert.equal(migrations.logicalFingerprint(oldFixture.db), oldFingerprint);
+  assert.equal(oldFixture.db.prepare("PRAGMA user_version").get().user_version, 2);
+  assert.equal(oldFixture.db.prepare("PRAGMA foreign_keys").get().foreign_keys, 1);
+  const historyTables = [
+    "artifact_revisions",
+    "retained_legacy_files",
+    "knowledge_entries",
+    "knowledge_revisions",
+    "context_links",
+    "context_link_revisions",
+    "context_operations",
+  ];
+  const rawHistory = () =>
+    historyTables.map((table) => [
+      table,
+      oldFixture.db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all(),
+    ]);
+  const historyBefore = rawHistory();
+  const migrationResult = await migrations.applyExternalLinksMigration(migrationFile, preimage);
+  assert.deepEqual(rawHistory(), historyBefore);
+  assert.equal(migrationResult.verified, true);
+  assert.equal(migrations.verifyExternalLinksMigration(migrationFile, preimage).owners, 4);
+  const migratedRows = await storage.list(migrationFile);
+  assert.equal(migratedRows.length, 4);
+  for (const source of oldFixture.projects) {
+    const migrated = migratedRows.find((row) => row.todo.id === source.id).todo;
+    const { linear, ...oldFields } = source;
+    const { external_links, ...currentFields } = migrated;
+    assert.deepEqual(currentFields, { ...oldFields, version: 4 });
+    assert.equal(external_links.length, linear ? 1 : 0);
+    if (linear) {
+      assert.equal(external_links[0].url, linear.url);
+      assert.equal(external_links[0].coverage, linear.coverage);
+      assert.equal(external_links[0].kind, "tracking");
+      assert.equal(external_links[0].label, `Linear ${new URL(linear.url).pathname.split("/")[3]}`);
+      assert.equal(external_links[0].observation?.status, linear.status);
+      assert.equal(external_links[0].observation?.status_type, linear.status_type);
+      assert.equal(external_links[0].observation?.observed_at, linear.refreshed_at);
+    }
+  }
+  assert.equal(
+    (await storage.locate(migrationFile, oldFixture.oldChanges.linear.url)).todo.id,
+    oldFixture.projects[0].id,
+  );
+  const migratedBundle = await session.resumeBundle(migrationFile, oldFixture.projects[1].id);
+  assert.equal(migratedBundle.required_artifacts[0].version, oldFixture.path);
+  assert.equal(
+    (
+      await artifacts.readArtifactPage(
+        migrationFile,
+        await storage.locate(migrationFile, oldFixture.projects[0].id),
+        oldFixture.artifactId,
+        0,
+        12000,
+        oldFixture.path,
+      )
+    ).body,
+    "frozen body\n",
+  );
+  const replayBefore = migrations.logicalFingerprint(oldFixture.db);
+  await assert.rejects(
+    storage.checkpoint(
+      migrationFile,
+      oldFixture.projects[0].id,
+      6,
+      oldFixture.oldChanges,
+      "old-accepted",
+      "old-session",
+    ),
+    /linear is retired/,
+  );
+  assert.equal(migrations.logicalFingerprint(oldFixture.db), replayBefore);
+  assert.equal(
+    (
+      await migrations.applyExternalLinksMigration(
+        migrationFile,
+        join(scratch, "must-not-reserve.sqlite"),
+      )
+    ).status,
+    "already_migrated",
+  );
+  assert(!existsSync(join(scratch, "must-not-reserve.sqlite")));
+  // A stale prevalidated old connection can still write a non-owner table: cutover must drain it.
+  oldFixture.db
+    .prepare("INSERT INTO retained_legacy_files VALUES(?,?,?)")
+    .run(oldFixture.projects[0].id, "post-cutover.bin", Buffer.from([1]));
+  assert.throws(
+    () => migrations.verifyExternalLinksMigration(migrationFile, preimage),
+    /history comparison/,
+  );
+  oldFixture.db.close();
+
+  // A legal old URL over 2000 characters blocks preflight, reports IDs not URLs, leaves all rows intact.
+  const oversizedFile = join(scratch, "oversized", "todo.sqlite");
+  const oversized = project3Fixture(oversizedFile);
+  oversized.projects[0].linear.url += "x".repeat(2100);
+  oversized.db
+    .prepare("UPDATE owners SET document=? WHERE id=?")
+    .run(JSON.stringify(oversized.projects[0]), oversized.projects[0].id);
+  const oversizedBefore = migrations.logicalFingerprint(oversized.db);
+  assert.throws(
+    () => migrations.inspectExternalLinks(oversizedFile),
+    (error) =>
+      error.message.includes(oversized.projects[0].id) && !error.message.includes("https://"),
+  );
+  await assert.rejects(
+    migrations.applyExternalLinksMigration(oversizedFile, join(scratch, "oversized-backup.sqlite")),
+    /2000-character/,
+  );
+  assert.equal(migrations.logicalFingerprint(oversized.db), oversizedBefore);
+  assert(!existsSync(join(scratch, "oversized-backup.sqlite")));
+  oversized.db.close();
+
+  // Source semantic/FK/current-pointer failures block the whole cutover before reserving backup.
+  for (const defect of ["unknown-field", "foreign-key", "missing-pointer"]) {
+    const file = join(scratch, defect, "context.sqlite");
+    const invalid = project3Fixture(file);
+    invalid.db.exec("PRAGMA foreign_keys=OFF");
+    if (defect === "unknown-field")
+      invalid.db
+        .prepare("UPDATE owners SET document=json_set(document,'$.unknown',1) WHERE id=?")
+        .run(invalid.projects[0].id);
+    if (defect === "foreign-key")
+      invalid.db
+        .prepare("INSERT INTO retained_legacy_files VALUES(?,?,?)")
+        .run(randomUUID(), "orphan", Buffer.from([0]));
+    if (defect === "missing-pointer")
+      invalid.db.prepare("DELETE FROM artifact_revisions WHERE version=?").run(invalid.path);
+    const before = migrations.logicalFingerprint(invalid.db);
+    const backup = join(scratch, defect + "-backup.sqlite");
+    await assert.rejects(migrations.applyExternalLinksMigration(file, backup));
+    assert.equal(migrations.logicalFingerprint(invalid.db), before);
+    assert(!existsSync(backup));
+    invalid.db.close();
+  }
+  // Every legal old snapshot-field/date absence is losslessly converted without inventing freshness.
+  const snapshotsFile = join(scratch, "snapshot-variants", "context.sqlite");
+  const snapshots = project3Fixture(snapshotsFile);
+  const variants = [];
+  for (let mask = 0; mask < 8; mask++) {
+    const project = structuredClone(snapshots.projects[0]);
+    project.id = `77777777-7777-7777-7777-${String(mask).padStart(12, "0")}`;
+    project.artifacts = [];
+    project.linear = {
+      url: `https://linear.app/example/issue/SNAP-${mask + 1}/snapshot`,
+      coverage: mask % 2 ? "whole" : "partial",
+      ...(mask & 1 ? { status: "Opaque status" } : {}),
+      ...(mask & 2 ? { status_type: "Opaque type" } : {}),
+      ...(mask & 4 ? { refreshed_at: mask === 4 ? "2020-01-01" : "2020-01-01T00:00:00Z" } : {}),
+    };
+    snapshots.db.prepare("INSERT INTO owners VALUES(?,?)").run(project.id, JSON.stringify(project));
+    variants.push(project);
+  }
+  await migrations.applyExternalLinksMigration(
+    snapshotsFile,
+    join(scratch, "snapshot-preimage.sqlite"),
+  );
+  for (const original of variants) {
+    const current = (await storage.locate(snapshotsFile, original.id)).todo.external_links[0];
+    const expected = {
+      ...(original.linear.status !== undefined ? { status: original.linear.status } : {}),
+      ...(original.linear.status_type !== undefined
+        ? { status_type: original.linear.status_type }
+        : {}),
+      ...(original.linear.refreshed_at !== undefined
+        ? { observed_at: original.linear.refreshed_at }
+        : {}),
+    };
+    assert.deepEqual(current.observation, Object.keys(expected).length ? expected : undefined);
+  }
+  // Date-only historical freshness stays readable and survives unrelated metadata edits.
+  const historical = await storage.locate(snapshotsFile, variants[4].id);
+  const historicalLink = historical.todo.external_links[0];
+  const relabeled = await storage.checkpoint(
+    snapshotsFile,
+    historical.todo.id,
+    historical.todo.revision,
+    { external_links: { update: [{ id: historicalLink.id, label: "Historical snapshot" }] } },
+    "relabel-historical",
+    "synthetic-session",
+  );
+  assert.equal(relabeled.todo.external_links[0].observation.observed_at, "2020-01-01");
+  snapshots.db.close();
+
   const f = fixture("current");
   const before = snapshot(f.db);
   const rows = await storage.list(f.root);
@@ -243,6 +457,195 @@ try {
   const fresh = join(scratch, "fresh");
   await storage.create(fresh, "simple", "Independent", "Goal");
   database.withRead(fresh, (db) => assert.deepEqual(definitions(f.db), definitions(db)));
+  // Real checkpoint -> SQLite -> fresh read, bounded replay and atomic external-link edits.
+  const linkedSource = await storage.create(f.root, "project", "Link edits", "Metadata only");
+  const addition = {
+    external_links: {
+      add: [
+        {
+          url: "https://EXAMPLE.org",
+          label: "Work item",
+          kind: "tracking",
+          coverage: "partial",
+          observation: { status: "Remote done" },
+        },
+      ],
+    },
+  };
+  let linkedItem = await storage.checkpoint(
+    f.root,
+    linkedSource.todo.id,
+    1,
+    addition,
+    "new-link",
+    "link-session",
+  );
+  const linkId = linkedItem.todo.external_links[0].id;
+  const accepted = snapshot(f.db);
+  assert.deepEqual(
+    (
+      await storage.checkpoint(
+        f.root,
+        linkedSource.todo.id,
+        99,
+        addition,
+        "new-link",
+        "link-session",
+      )
+    ).todo,
+    linkedItem.todo,
+  );
+  assert.equal(snapshot(f.db), accepted);
+  await storage.mutate(f.root, linkedSource.todo.id, linkedItem.todo.revision, (todo) => {
+    todo.title = "Non-checkpoint mutation";
+    return todo;
+  });
+  const retainedReplay = await storage.checkpoint(
+    f.root,
+    linkedSource.todo.id,
+    1,
+    addition,
+    "new-link",
+    "link-session",
+  );
+  assert.equal(retainedReplay.todo.external_links[0].id, linkId);
+  linkedItem = await storage.locate(f.root, linkedSource.todo.id);
+  const invalidEdits = [
+    { add: [{ url: "https://example.org/", label: "Duplicate", kind: "reference" }] },
+    { add: [{ url: "ftp://example.org", label: "Nonweb", kind: "reference" }] },
+    { add: [{ url: "https://user:pass@example.org", label: "Credentials", kind: "reference" }] },
+    {
+      add: [
+        { url: "https://example.org/" + "x".repeat(2000), label: "Oversized", kind: "reference" },
+      ],
+    },
+    { add: [{ url: "https://other.example", label: "No coverage", kind: "tracking" }] },
+    { update: [{ id: linkId }] },
+    { update: [{ id: linkId, label: "x" }], remove: [linkId] },
+    { update: [{ id: randomUUID(), label: "Unknown" }] },
+    { update: [{ id: linkId, observation: {} }] },
+    { update: [{ id: linkId, unknown: true }] },
+    { update: [{ id: linkId, kind: "reference", coverage: "partial" }] },
+    {
+      add: Array.from({ length: 30 }, (_, i) => ({
+        url: `https://other.example/${i}`,
+        label: "Limit",
+        kind: "reference",
+      })),
+    },
+  ];
+  for (const edit of invalidEdits) {
+    const unchanged = snapshot(f.db);
+    await assert.rejects(
+      storage.checkpoint(
+        f.root,
+        linkedItem.todo.id,
+        linkedItem.todo.revision,
+        { external_links: edit },
+        "invalid",
+        "link-session",
+      ),
+    );
+    assert.equal(snapshot(f.db), unchanged);
+  }
+  linkedItem = await storage.checkpoint(
+    f.root,
+    linkedItem.todo.id,
+    linkedItem.todo.revision,
+    { external_links: { update: [{ id: linkId, url: "https://example.org/" }] } },
+    "canonical",
+    "link-session",
+  );
+  assert.equal(linkedItem.todo.external_links[0].observation.status, "Remote done");
+  linkedItem = await storage.checkpoint(
+    f.root,
+    linkedItem.todo.id,
+    linkedItem.todo.revision,
+    { external_links: { update: [{ id: linkId, url: "https://other.example/item" }] } },
+    "changed-resource",
+    "link-session",
+  );
+  assert.equal(linkedItem.todo.external_links[0].observation, undefined);
+  linkedItem = await storage.checkpoint(
+    f.root,
+    linkedItem.todo.id,
+    linkedItem.todo.revision,
+    { external_links: { update: [{ id: linkId, kind: "reference" }] } },
+    "reference",
+    "link-session",
+  );
+  assert.equal(linkedItem.todo.external_links[0].coverage, undefined);
+  await assert.rejects(
+    storage.checkpoint(
+      f.root,
+      linkedItem.todo.id,
+      linkedItem.todo.revision,
+      { external_links: { update: [{ id: linkId, kind: "tracking" }] } },
+      "no-coverage",
+      "link-session",
+    ),
+    /coverage/,
+  );
+  linkedItem = await storage.checkpoint(
+    f.root,
+    linkedItem.todo.id,
+    linkedItem.todo.revision,
+    {
+      external_links: {
+        update: [
+          {
+            id: linkId,
+            kind: "tracking",
+            coverage: "whole",
+            observation: { observed_at: "2025-01-01T00:00:00Z" },
+          },
+        ],
+      },
+    },
+    "tracking",
+    "link-session",
+  );
+  assert.equal(
+    linkedItem.todo.status,
+    "in_progress",
+    "remote status never completes local project",
+  );
+  const shared = await storage.create(f.root, "project", "Shared URL", "Ambiguity");
+  await storage.checkpoint(
+    f.root,
+    shared.todo.id,
+    1,
+    {
+      external_links: {
+        add: [{ url: "https://other.example/item", label: "Same URL", kind: "reference" }],
+      },
+    },
+    "shared",
+    "link-session",
+  );
+  await assert.rejects(storage.locate(f.root, "https://other.example/item"), /Ambiguous/);
+  linkedItem = await storage.checkpoint(
+    f.root,
+    linkedItem.todo.id,
+    linkedItem.todo.revision,
+    { external_links: { update: [{ id: linkId, observation: null }] } },
+    "clear-observation",
+    "link-session",
+  );
+  assert.equal(linkedItem.todo.external_links[0].observation, undefined);
+  linkedItem = await storage.checkpoint(
+    f.root,
+    linkedItem.todo.id,
+    linkedItem.todo.revision,
+    { external_links: { remove: [linkId] } },
+    "remove-link",
+    "link-session",
+  );
+  assert.deepEqual((await storage.locate(f.root, linkedItem.todo.id)).todo.external_links, []);
+  await assert.rejects(
+    storage.checkpoint(f.root, linkedItem.todo.id, 1, addition, "new-link", "link-session"),
+    /Stale/,
+  );
   // Global DAG, transitive completion and no association status effects.
   await assert.rejects(
     storage.create(f.root, "simple", "Rejected nested", "Goal", f.parent.id),
@@ -756,7 +1159,7 @@ try {
     .run(f.parent.id, wideCurrentPath, Buffer.from("Updated current source body\n"));
   f.db.close();
   console.log(
-    "PASS: Project3/schema2 domain, existing-only reads, archive/provenance, DAG, direct scope, replay and rollback",
+    "PASS: Project4/schema3 domain, frozen schema2 all-owner migration, existing-only reads, archive/provenance, DAG, direct scope, replay and rollback",
   );
 } finally {
   rmSync(scratch, { recursive: true, force: true });

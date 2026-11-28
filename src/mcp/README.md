@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 - **Approval authority:** Unlike Pi's interactive `ctx.ui.confirm()`, MCP mutations requiring sign-off (`context_knowledge`, `context_link`, direction-changing `context_project_checkpoint`) require explicit current-conversation `approval_evidence`.
-- **Linear:** `context_project_linear` is intentionally omitted (MCP servers cannot invoke sibling MCP servers; hosts compose Linear MCP directly).
+- **External relationships:** Both hosts expose the same 11 tools. Use checkpoint `external_links` for relationship metadata and useful observations, not provider execution. The Linear tool is retired, with no alias or replacement sync. See [the shared contract and explicit schema2 migration](../core/README.md#external-project-links); existing authorized external tools and host/agent policy own external effects and confirmations.
 
 ## Session Isolation Matrix
 

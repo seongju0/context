@@ -20,6 +20,11 @@ writeFileSync(
   ].join("\n") + "\n",
 );
 
+const { project3Fixture } = await import("../core/fixtures/project3.mjs");
+const { applyExternalLinksMigration } = await import("../../src/core/shared/migrations.ts");
+const frozen = project3Fixture(join(store, "context.sqlite"));
+frozen.db.close();
+await applyExternalLinksMigration(store, join(scratch, "mcp-preimage.sqlite"));
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [join(repoRoot, "src/mcp/server.ts")],
@@ -51,6 +56,45 @@ try {
   const unknownTool = await call("nonexistent_tool", { _session_id: 42 });
   assert.equal(unknownTool.isError, true);
   assert.match(unknownTool.content[0].text, /Unknown tool/);
+
+  // Retired tool and exact old accepted input reject through actual advertised schema.
+  assert.equal(
+    (await call("context_project_linear", { id: frozen.projects[0].id, revision: 7 })).isError,
+    true,
+  );
+  const { withExistingRead } = await import("../../src/core/shared/database.ts");
+  const retainedBytes = () =>
+    withExistingRead(store, (db) => ({
+      owner: db.prepare("SELECT document FROM owners WHERE id=?").get(frozen.projects[0].id)
+        .document,
+      operations: db.prepare("SELECT * FROM context_operations ORDER BY session_id,key").all(),
+    }));
+  const oldBytes = retainedBytes();
+  const oldRead = await call("context_project", {
+    action: "get",
+    selector: frozen.projects[0].id,
+    view: "full",
+  });
+  const rejectedOld = await call("context_project_checkpoint", {
+    id: frozen.projects[0].id,
+    revision: 6,
+    key: "old-accepted",
+    changes: frozen.oldChanges,
+    _session_id: "old-session",
+  });
+  assert.equal(rejectedOld.isError, true);
+  assert.match(rejectedOld.content[0].text, /linear|Unknown field/);
+  assert.deepEqual(retainedBytes(), oldBytes);
+  assert.deepEqual(
+    (
+      await call("context_project", {
+        action: "get",
+        selector: frozen.projects[0].id,
+        view: "full",
+      })
+    ).structuredContent.todo,
+    oldRead.structuredContent.todo,
+  );
 
   // 2. Unattached status & recap
   const status0 = await call("context", { action: "status" });
@@ -438,6 +482,129 @@ try {
   } finally {
     await genericClient.close().catch(() => {});
   }
+
+  // Shared external metadata journey, receipts, invalid rollback, replay and fresh readback.
+  const metadataProject = (
+    await call("context_project", {
+      action: "create",
+      title: "External metadata",
+      outcome: "No provider effects",
+    })
+  ).structuredContent.todo;
+  await call("context", {
+    action: "attach",
+    selector: metadataProject.id,
+    _session_id: "metadata",
+  });
+  const addInput = {
+    id: metadataProject.id,
+    revision: 1,
+    key: "metadata-add",
+    changes: {
+      external_links: {
+        add: [
+          {
+            url: "https://tracker.example/item/1",
+            label: "Scoped tracking",
+            kind: "tracking",
+            coverage: "partial",
+            observation: { observed_at: "2025-01-01T05:30:00.123+05:30" },
+          },
+        ],
+      },
+    },
+    _session_id: "metadata",
+  };
+  const added = await call("context_project_checkpoint", addInput);
+  assert.equal(added.isError, undefined);
+  const externalId = added.structuredContent.external_link_ids[0];
+  assert.deepEqual(JSON.parse(added.content[0].text).external_link_ids, [externalId]);
+  assert.deepEqual(
+    (await call("context_project_checkpoint", { ...addInput, revision: 99 })).structuredContent
+      .todo,
+    added.structuredContent.todo,
+  );
+  for (const changes of [
+    { external_links: { add: [{ url: "file:///secret", label: "bad", kind: "reference" }] } },
+    {
+      external_links: {
+        add: [{ url: "https://tracker.example/missing", label: "bad", kind: "tracking" }],
+      },
+    },
+    { external_links: { update: [{ id: externalId }] } },
+    { external_links: { remove: ["ffffffff-ffff-ffff-ffff-ffffffffffff"] } },
+    { external_links: { update: [{ id: externalId, observation: { unknown: "bad" } }] } },
+    ...["2025-01-01", "2025-02-30T00:00:00Z"].map((observed_at) => ({
+      external_links: { update: [{ id: externalId, observation: { observed_at } }] },
+    })),
+    {
+      external_links: {
+        add: [
+          {
+            url: "https://tracker.example/incomplete-date",
+            label: "Missing timezone",
+            kind: "reference",
+            observation: { observed_at: "2025-01-01T00:00:00" },
+          },
+        ],
+      },
+    },
+  ]) {
+    const bad = await call("context_project_checkpoint", {
+      id: metadataProject.id,
+      revision: 2,
+      key: "bad-metadata",
+      changes,
+      _session_id: "metadata",
+    });
+    assert.equal(bad.isError, true);
+    assert.deepEqual(
+      (await call("context_project", { action: "get", selector: metadataProject.id, view: "full" }))
+        .structuredContent.todo,
+      added.structuredContent.todo,
+    );
+  }
+  assert.equal(
+    (await call("context_project_checkpoint", { ...addInput, key: "stale-metadata" })).isError,
+    true,
+  );
+  const observed = await call("context_project_checkpoint", {
+    id: metadataProject.id,
+    revision: 2,
+    key: "metadata-observe",
+    changes: {
+      external_links: {
+        update: [
+          { id: externalId, observation: { status: "Done", observed_at: "2025-01-01T00:00:00Z" } },
+        ],
+      },
+    },
+    _session_id: "metadata",
+  });
+  assert.equal(observed.isError, undefined);
+  assert.equal(observed.structuredContent.todo.status, "in_progress");
+  const freshObserved = await call("context_project", {
+    action: "get",
+    selector: metadataProject.id,
+    view: "full",
+  });
+  assert.deepEqual(freshObserved.structuredContent.todo.external_links[0].observation, {
+    status: "Done",
+    observed_at: "2025-01-01T00:00:00Z",
+  });
+  const removed = await call("context_project_checkpoint", {
+    id: metadataProject.id,
+    revision: 3,
+    key: "metadata-remove",
+    changes: { external_links: { remove: [externalId] } },
+    _session_id: "metadata",
+  });
+  assert.equal(removed.isError, undefined);
+  assert.deepEqual(
+    (await call("context_project", { action: "get", selector: metadataProject.id, view: "full" }))
+      .structuredContent.todo.external_links,
+    [],
+  );
 
   console.log(
     "PASS: Stdio MCP server integration tests (all 11 tools invoked, schema validation, anchored edits, parallel _session_id isolation, cross-host MCP isolation, AGY transcript recap)",

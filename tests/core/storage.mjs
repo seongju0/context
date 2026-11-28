@@ -14,6 +14,10 @@ import {
   resolveStorePaths,
   withExistingRead,
 } from "../../src/core/shared/database.ts";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { project3Fixture } from "./fixtures/project3.mjs";
+import { inspectExternalLinks } from "../../src/core/shared/migrations.ts";
 import { guidanceFor } from "../../src/core/shared/guidance.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "context-storage-"));
@@ -124,11 +128,82 @@ try {
     "CREATE TABLE historical(value TEXT); INSERT INTO historical VALUES('unchanged'); PRAGMA user_version=1",
   );
   old.close();
-  await assert.rejects(list(schema1File), /historical inputs are retired/);
+  await assert.rejects(list(schema1File), /Unsupported project database schema/);
   const unchanged = new DatabaseSync(schema1File, { readOnly: true });
   assert.equal(unchanged.prepare("PRAGMA user_version").get().user_version, 1);
   assert.equal(unchanged.prepare("SELECT value FROM historical").get().value, "unchanged");
   unchanged.close();
+
+  // Native existing-only migration CLI: explicit directory/file targeting, strict flags and private backup.
+  const cli = fileURLToPath(
+    new URL("../../src/core/cli/migrate-external-links.ts", import.meta.url),
+  );
+  const runMigration = (...args) =>
+    spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+  for (const args of [
+    ["inspect"],
+    ["inspect", "--root", customDir, "--unknown"],
+    ["inspect", "--root", customDir, "--root", customDir],
+    ["apply", "--root", customDir, "--backup", join(scratch, "unused.sqlite")],
+    ["verify", "--root", customDir, "--backup", join(scratch, "unused.sqlite"), "--apply"],
+  ])
+    assert.notEqual(runMigration(...args).status, 0);
+  const missingMigration = join(scratch, "missing-migration");
+  assert.notEqual(runMigration("inspect", "--root", missingMigration).status, 0);
+  assert(!existsSync(missingMigration));
+  const emptyMigration = join(scratch, "empty.sqlite");
+  writeFileSync(emptyMigration, "");
+  assert.notEqual(runMigration("inspect", "--root", emptyMigration).status, 0);
+  assert.equal(readFileSync(emptyMigration).length, 0);
+  assert.notEqual(runMigration("inspect", "--root", schema1File).status, 0);
+  for (const [name, mutate] of [
+    [
+      "wrong-marker",
+      (db) => db.prepare("UPDATE store_metadata SET value='wrong' WHERE key='application'").run(),
+    ],
+    ["tampered", (db) => db.exec("CREATE TABLE unexpected(id TEXT)")],
+  ]) {
+    const target = join(scratch, name, "context.sqlite");
+    const fixture = project3Fixture(target);
+    mutate(fixture.db);
+    fixture.db.close();
+    assert.throws(() => inspectExternalLinks(target), /Unsupported/);
+  }
+  for (const fileName of ["context.sqlite", "todo.sqlite"]) {
+    const dir = join(scratch, "cli-" + fileName + "-root");
+    const file = join(dir, fileName);
+    const fixture = project3Fixture(file);
+    fixture.db.close();
+    const target = fileName === "context.sqlite" ? dir : file;
+    // A backup is an explicit file even when its suffix is not a store locator suffix.
+    const backup = join(
+      scratch,
+      fileName === "context.sqlite" ? "preimage.backup" : "backup-" + fileName,
+    );
+    const inspected = runMigration("inspect", "--root", target);
+    assert.equal(inspected.status, 0, inspected.stderr);
+    assert.equal(JSON.parse(inspected.stdout).owners, 4);
+    assert.notEqual(
+      runMigration("apply", "--root", target, "--backup", join(dir, "unsafe.sqlite"), "--apply")
+        .status,
+      0,
+    );
+    const applied = runMigration("apply", "--root", target, "--backup", backup, "--apply");
+    assert.equal(applied.status, 0, applied.stderr);
+    assert.equal(JSON.parse(applied.stdout).verified, true);
+    const { statSync } = await import("node:fs");
+    assert.equal(statSync(backup).mode & 0o777, 0o600);
+    assert.equal((await list(target)).length, 4);
+    assert.equal(runMigration("verify", "--root", target, "--backup", backup).status, 0);
+    const unusedBackup = join(scratch, "unused-" + fileName);
+    assert.equal(
+      JSON.parse(
+        runMigration("apply", "--root", target, "--backup", unusedBackup, "--apply").stdout,
+      ).status,
+      "already_migrated",
+    );
+    assert(!existsSync(unusedBackup));
+  }
 
   // Host-specific guidance omits Pi-only jargon for Antigravity/MCP
   assert.match(guidanceFor("pi"), /codemode|pi-history/);

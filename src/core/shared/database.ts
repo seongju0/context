@@ -1,6 +1,6 @@
 /**
- * SQLite Schema 2 / Project 3 storage boundary (WAL, foreign keys, synchronous=FULL).
- * Compatibility invariant: `application = "pi-todo"`, `context_model = "3"`, `user_version = 2`,
+ * SQLite Schema 3 / Project 4 storage boundary (WAL, foreign keys, synchronous=FULL).
+ * Compatibility invariant: `application = "pi-todo"`, `context_model = "4"`, `user_version = 3`,
  * and exact DDL strings are validated on every open — never rename or alter without a migration.
  */
 import { DatabaseSync } from "node:sqlite";
@@ -40,7 +40,7 @@ CREATE TABLE context_link_revisions(link_id TEXT REFERENCES context_links(id), r
 CREATE TABLE context_operations(session_id TEXT,key TEXT,digest TEXT NOT NULL,result TEXT NOT NULL CHECK(json_valid(result)),created_at TEXT NOT NULL,PRIMARY KEY(session_id,key));
 `;
 export const schema = `
-CREATE TABLE "owners"(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)) CHECK(json_extract(document,'$.id')=id) CHECK(json_extract(document,'$.version')=3) CHECK(json_extract(document,'$.type')='project'));
+CREATE TABLE "owners"(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)) CHECK(json_extract(document,'$.id')=id) CHECK(json_extract(document,'$.version')=4) CHECK(json_extract(document,'$.type')='project'));
 CREATE TABLE artifact_revisions(owner_id TEXT NOT NULL REFERENCES owners(id), version TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(owner_id,version));
 CREATE TABLE retained_legacy_files(owner_id TEXT NOT NULL REFERENCES owners(id), relative_path TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(owner_id,relative_path));
 CREATE TABLE store_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -72,9 +72,9 @@ function objects(db: DatabaseSync): string[] {
     .map((row) => String(row.name));
 }
 export function validateDatabase(db: DatabaseSync) {
-  if (version(db) !== 2)
+  if (version(db) !== 3)
     throw new Error(
-      "Unsupported project database schema; historical inputs are retired; do not reset or fall back to JSON",
+      "Unsupported project database schema; schema2 requires explicit migrate-external-links inspect/apply; do not reset or fall back to JSON",
     );
   const normalize = (sql: string) => sql.trim().replace(/\s+/g, " ");
   const expected = schema.split(";").map(normalize).filter(Boolean).sort();
@@ -90,7 +90,7 @@ export function validateDatabase(db: DatabaseSync) {
     application
   )
     throw new Error("Not a supported project database");
-  if (db.prepare("SELECT value FROM store_metadata WHERE key='context_model'").get()?.value !== "3")
+  if (db.prepare("SELECT value FROM store_metadata WHERE key='context_model'").get()?.value !== "4")
     throw new Error("Unsupported Context project model metadata");
   if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal")
     throw new Error("Unsupported project database journal mode; expected WAL");
@@ -116,8 +116,8 @@ export function initialize(db: DatabaseSync, origin: string, fingerprint?: strin
   insert.run("application", application);
   insert.run("origin", origin);
   if (fingerprint) insert.run("source_fingerprint", fingerprint);
-  insert.run("context_model", "3");
-  db.exec("PRAGMA user_version=2");
+  insert.run("context_model", "4");
+  db.exec("PRAGMA user_version=3");
 }
 function open(target: string, write: boolean): { root: string; db: DatabaseSync } {
   const { dir, fileName } = resolveStorePaths(target);
@@ -249,7 +249,7 @@ export function locator(root: string, id: string, parent?: string): string {
 }
 export function decodeOwner(root: string, row: Record<string, unknown>): Located {
   const document = JSON.parse(String(row.document));
-  if (document.version !== 3) throw new Error("Invalid canonical owner version");
+  if (document.version !== 4) throw new Error("Invalid canonical owner version");
   const project = validate(document);
   if (project.id !== row.id) throw new Error("Invalid canonical owner");
   return { todo: project, parent_id: undefined, directory: locator(root, project.id) };

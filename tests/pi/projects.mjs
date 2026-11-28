@@ -869,7 +869,7 @@ try {
   const held = new DatabaseSync(join(root, "context.sqlite"));
   held.exec("BEGIN IMMEDIATE");
   try {
-    const script = `import { checkpoint } from ${JSON.stringify(pathToFileURL(join(directory, "../../core/projects/storage.ts")).href)}; try { await checkpoint(${JSON.stringify(root)}, ${JSON.stringify(child.todo.id)}, 3, {}, 'parallel', 'other'); process.exit(1); } catch(e) { if (!e.message.includes('busy')) throw e; }`;
+    const script = `import { checkpoint } from ${JSON.stringify(pathToFileURL(join(directory, "../core/projects/storage.ts")).href)}; try { await checkpoint(${JSON.stringify(root)}, ${JSON.stringify(child.todo.id)}, 3, {}, 'parallel', 'other'); process.exit(1); } catch(e) { if (!e.message.includes('busy')) throw e; }`;
     const worker = spawn(process.execPath, ["--input-type=module", "-e", script]);
     let stderr = "";
     worker.stderr.on("data", (chunk) => (stderr += chunk));
@@ -913,7 +913,7 @@ try {
     unknown.close();
     await assert.rejects(list(foreign), /Unsupported/);
     const raceRoot = join(scratch, "concurrent-bootstrap");
-    const script = `import { create } from ${JSON.stringify(pathToFileURL(join(directory, "../../core/projects/storage.ts")).href)}; try { await create(${JSON.stringify(raceRoot)}, 'simple', process.argv[1], 'Preserve both commits'); } catch(e) { if (!e.message.includes('busy')) throw e; process.exitCode=2; }`;
+    const script = `import { create } from ${JSON.stringify(pathToFileURL(join(directory, "../core/projects/storage.ts")).href)}; try { await create(${JSON.stringify(raceRoot)}, 'simple', process.argv[1], 'Preserve both commits'); } catch(e) { if (!e.message.includes('busy')) throw e; process.exitCode=2; }`;
     const run = (title) =>
       new Promise((resolve) => {
         const p = spawn(process.execPath, ["--input-type=module", "-e", script, title]);
@@ -1865,14 +1865,16 @@ try {
     [goalOnly.todo.id],
   );
   const recallLink = {
-    url: "https://linear.app/example-team/issue/EX-456/routing",
+    url: "https://tracker.example/items/456",
+    label: "Routing scope",
+    kind: "tracking",
     coverage: "partial",
   };
   await checkpoint(
     recallRoot,
     titleTerms.todo.id,
     1,
-    { linear: recallLink },
+    { external_links: { add: [recallLink] } },
     "recall-link",
     "test",
   );
@@ -1954,7 +1956,10 @@ try {
       .every((row) => row.parent_id === null && row.parent_title === null),
   );
   const listedTerms = recallList.find((row) => row.id === titleTerms.todo.id);
-  assert.deepEqual(listedTerms.linear, recallLink);
+  assert.deepEqual(
+    listedTerms.external_links.map(({ id: _id, ...link }) => link),
+    [recallLink],
+  );
   assert.deepEqual(listedTerms.depends_on, [goalOnly.todo.id]);
   assert.deepEqual(listedTerms.dependency, {
     dependencies_satisfied: false,
@@ -2063,107 +2068,96 @@ try {
   assert.equal((await locate(completedRoot, onlyClosed.todo.id)).todo.status, "done");
   process.env.CONTEXT_STORE_PATH = root;
 
-  // Linear adapter via mock nested MCP calls: read-only refresh, partial coverage, confirmed whole-issue writes and drift.
-  let issue = {
-    url: "https://linear.app/example-team/issue/EX-123/example",
-    uuid: "issue-uuid",
-    teamId: "team",
-    status: "In Review",
-    statusType: "started",
-    updatedAt: "one",
-  };
-  const linked = await pi.call("context_project_checkpoint", {
-    id: sibling.todo.id,
-    revision: 1,
-    key: "link",
-    changes: { linear: { url: issue.url, coverage: "partial" } },
-  });
-  const noLinearSnapshot = savedJSON(sibling);
-  await assert.rejects(
-    pi.call("context_project_linear", { id: sibling.todo.id, revision: linked.todo.revision }),
-    /tool unavailable/,
-  );
-  assert.equal(savedJSON(sibling), noLinearSnapshot);
+  // Shared metadata checkpoints never execute provider tools; local authority remains separate.
   const calls = [];
-  const linearCtx = {
+  const metadataCtx = {
     ...pi.ctx,
-    tools: ["get_issue", "list_issue_statuses", "save_issue"].map((name) => ({
-      name: `mcp__linear__${name}`,
-    })),
-    executeTool: async (name, args) => {
-      calls.push({ name, args });
-      let data;
-      if (name.endsWith("get_issue")) data = issue;
-      if (name.endsWith("list_issue_statuses")) data = [{ id: "done-state", name: "Done" }];
-      if (name.endsWith("save_issue")) {
-        issue = { ...issue, status: "Done", statusType: "completed", updatedAt: "two" };
-        data = issue;
-      }
-      return {
-        isError: false,
-        result: { content: [{ type: "text", text: JSON.stringify(data) }] },
-      };
+    tools: [{ name: "mcp__linear__get_issue" }, { name: "mcp__linear__save_issue" }],
+    executeTool: async (...args) => {
+      calls.push(args);
+      throw new Error("Unexpected provider dispatch");
     },
   };
-  const refreshResult = await pi.callRaw(
-    "context_project_linear",
-    { id: sibling.todo.id, revision: linked.todo.revision },
-    linearCtx,
-  );
-  const refreshed = refreshResult.structuredContent;
-  assert.deepEqual(refreshResult.details, refreshed);
-  assert.deepEqual(JSON.parse(refreshResult.content[0].text), {
-    saved: true,
-    id: sibling.todo.id,
-    revision: refreshed.todo.revision,
-    linear: refreshed.todo.linear,
-  });
-  assert.deepEqual(refreshed.todo, (await locate(root, sibling.todo.id)).todo);
-  assert.equal(refreshed.todo.revision, linked.todo.revision + 1);
-  assert.equal(refreshed.todo.status, linked.todo.status);
-  assert.equal(refreshed.todo.linear.status, "In Review");
-  await assert.rejects(
-    pi.call(
-      "context_project_linear",
-      { id: sibling.todo.id, revision: refreshed.todo.revision, target_status: "Done" },
-      linearCtx,
-    ),
-    /Partial/,
-  );
-  assert.ok(!calls.some((call) => call.name.endsWith("save_issue")));
-  const whole = await pi.call("context_project_checkpoint", {
-    id: sibling.todo.id,
-    revision: refreshed.todo.revision,
-    key: "whole",
-    changes: { linear: { url: issue.url, coverage: "whole" } },
-  });
-  pi.confirmations.push(true);
-  const written = await pi.call(
-    "context_project_linear",
-    { id: sibling.todo.id, revision: whole.todo.revision, target_status: "Done" },
-    linearCtx,
-  );
-  assert.equal(written.todo.linear.status, "Done");
-  assert.equal(written.todo.status, whole.todo.status);
-  assert.equal(calls.find((call) => call.name.endsWith("save_issue")).args.state, "done-state");
-  const driftCtx = {
-    ...linearCtx,
-    ui: {
-      ...pi.ctx.ui,
-      confirm: async () => {
-        issue.updatedAt = "external-change";
-        return true;
+  const linkedRaw = await pi.callRaw(
+    "context_project_checkpoint",
+    {
+      id: sibling.todo.id,
+      revision: 1,
+      key: "link",
+      changes: {
+        external_links: {
+          add: [
+            {
+              url: "https://tracker.example/items/123",
+              label: "Scoped item",
+              kind: "tracking",
+              coverage: "partial",
+            },
+          ],
+        },
       },
     },
-  };
-  await assert.rejects(
-    pi.call(
-      "context_project_linear",
-      { id: sibling.todo.id, revision: written.todo.revision, target_status: "Done" },
-      driftCtx,
-    ),
-    /changed during confirmation/,
+    metadataCtx,
   );
+  const linked = linkedRaw.structuredContent;
+  const externalId = linked.external_link_ids[0];
+  assert.equal(JSON.parse(linkedRaw.content[0].text).external_link_ids[0], externalId);
+  assert.equal(linked.todo.external_links[0].id, externalId);
+  assert(!pi.extension.tools.has("context_project_linear"));
+  const beforeMetadataDenial = savedJSON(sibling);
+  await assert.rejects(
+    pi.call("context_project_checkpoint", {
+      id: sibling.todo.id,
+      revision: linked.todo.revision,
+      key: "bad-link",
+      changes: {
+        external_links: { update: [{ id: externalId, kind: "reference", coverage: "whole" }] },
+      },
+    }),
+    /coverage|Reference/,
+  );
+  assert.equal(savedJSON(sibling), beforeMetadataDenial);
+  const observed = await pi.call(
+    "context_project_checkpoint",
+    {
+      id: sibling.todo.id,
+      revision: linked.todo.revision,
+      key: "observed",
+      changes: {
+        external_links: {
+          update: [
+            {
+              id: externalId,
+              observation: { status: "Done", observed_at: "2025-01-01T00:00:00Z" },
+            },
+          ],
+        },
+      },
+    },
+    metadataCtx,
+  );
+  assert.equal(observed.todo.status, linked.todo.status);
+  assert.equal(observed.todo.external_links[0].coverage, "partial");
+  assert.equal(
+    (await locate(root, sibling.todo.id)).todo.external_links[0].observation.status,
+    "Done",
+  );
+  const written = await pi.call(
+    "context_project_checkpoint",
+    {
+      id: sibling.todo.id,
+      revision: observed.todo.revision,
+      key: "unlink",
+      changes: { external_links: { remove: [externalId] } },
+    },
+    metadataCtx,
+  );
+  assert.deepEqual(written.todo.external_links, []);
+  assert.deepEqual(calls, []);
+  const retiredBefore = savedJSON(sibling);
+  await pi.extension.commands.get("context").handler("sync", pi.ctx);
+  assert.match(pi.warnings.at(-1), /sync is retired/);
+  assert.equal(savedJSON(sibling), retiredBefore);
 
   // Compaction focus, split-turn preservation, successful/failed boundaries and nonforcing restored reconciliation.
   const preparation = (split = false) => ({
@@ -3832,7 +3826,7 @@ try {
   const historicalBrief = historicalNamespace.find(
     (entry) => entry.customType === "todo-context-v1",
   );
-  delete historicalBrief.details.project_tool_api;
+  historicalBrief.details.project_tool_api = 1; // Restored anchored API1 must refresh once to API2.
   historicalBrief.content = historicalBrief.content
     .replaceAll("context_project_artifact", "todo_artifact")
     .replaceAll("context_project_checkpoint", "todo_checkpoint")
@@ -3880,7 +3874,7 @@ try {
   const currentBrief = namespaceRefresh.messages.find(
     (entry) => entry.customType === "todo-context-v1",
   );
-  assert.equal(currentBrief.details.project_tool_api, 1);
+  assert.equal(currentBrief.details.project_tool_api, 2);
   assert.match(currentBrief.content, /Compaction reconciliation pending/);
   assert.doesNotMatch(currentBrief.content, /\btodo_(?:artifact|checkpoint|ack)\b/);
   const namespacePayload = JSON.parse(
@@ -4441,13 +4435,20 @@ try {
   legacyParent.todo.open_questions = [
     { id: inheritedId, text: "Was qualification retained?", resolution: "Verified source bytes" },
   ];
-  legacyParent.todo.linear = {
-    url: "https://linear.app/example-team/issue/EX-123/legacy",
-    coverage: "partial",
-    status: "In Progress",
-    status_type: "started",
-    refreshed_at: legacyParent.todo.updated_at,
-  };
+  legacyParent.todo.external_links = [
+    {
+      id: inheritedId,
+      url: "https://tracker.example/items/legacy",
+      label: "Retained scope",
+      kind: "tracking",
+      coverage: "partial",
+      observation: {
+        status: "In Progress",
+        status_type: "started",
+        observed_at: legacyParent.todo.updated_at,
+      },
+    },
+  ];
   legacyParent.todo.artifacts = [
     {
       id: inheritedId,
@@ -4529,7 +4530,7 @@ try {
   process.env.CONTEXT_STORE_PATH = legacyRoot;
   const curator = await instance([], true);
   const legacyRecords = migrated.current_state.evidence;
-  assert.equal(migrated.version, 3);
+  assert.equal(migrated.version, 4);
   assert.notEqual(legacyRecords[0].id, legacyRecords[1].id);
   assert.deepEqual(
     legacyRecords.map((row) => row.text),
@@ -4763,7 +4764,7 @@ try {
     targeted.todo.current_state.evidence.filter((row) => row.id !== legacyRecords[2].id),
     legacyRecords.filter((row) => row.id !== legacyRecords[2].id),
   );
-  assert.equal(JSON.parse(savedJSON(legacyItem)).version, 3);
+  assert.equal(JSON.parse(savedJSON(legacyItem)).version, 4);
   const savedLegacyRaw = await curator.callRaw("context_project_checkpoint", {
     id: legacy.id,
     revision: targeted.todo.revision,
@@ -6228,7 +6229,7 @@ try {
   );
   assert.equal(await savedJSON(child), "{broken");
   console.log(
-    "project checks passed: structured state, projects, artifacts, retries, locking, paths, lifecycle, compaction/reconciliation, budgets, approval, UI and mocked Linear",
+    "project checks passed: structured state, projects, artifacts, retries, locking, paths, lifecycle, compaction/reconciliation, budgets, approval, UI and tracker-agnostic metadata",
   );
 } finally {
   if (oldRoot === undefined) delete process.env.CONTEXT_STORE_PATH;

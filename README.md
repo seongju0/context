@@ -12,6 +12,7 @@ Context gives that understanding a home outside any one conversation. It helps a
 
 - **Projects:** goals, findings, decisions, open questions, and prerequisites for an independent outcome.
 - **Artifacts:** substantial research and design documents, with immutable revisions and version-pinned reads and edits.
+- **External links:** tracker-agnostic relationship metadata and recorded observations; agents use existing authorized tools for external actions. Context never fetches or synchronizes providers.
 - **Knowledge:** reusable understanding maintained separately from projects, with its own sources, scope, and history. Creating or promoting knowledge requires an explicit user request.
 
 Projects can refer to required context and link to related work. Links are navigation—not inherited ownership, permission, or automatic status rollups.
