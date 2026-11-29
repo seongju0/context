@@ -1532,7 +1532,7 @@ export function registerContext(pi: ExtensionAPI) {
           display(ctx, updated);
           pi.sendMessage(
             {
-              customType: "todo-status-v1",
+              customType: "context-status-v1",
               content: `Saved project ${selected} status is now ${status}. This does not change external tracker status or authorize further work.`,
               display: false,
             },

@@ -27,6 +27,30 @@ flowchart TD
   O -. "guards mutations" .-> L
 ```
 
+## Maintaining current understanding
+
+When consequential understanding changes, the agent—not SQLite—must reconcile the affected explanation:
+
+1. **Identify and consult.** Name the old rule and known places carrying it. Use current sources; search within the owner for old wording or domain terms when a location is unknown, then follow the bounded, pinned read targets. Consult known companion explanations and prerequisites even when their wording differs. Literal search is not a completeness check.
+2. **Reconcile within authority.** Replace or qualify affected documents and visible records in one work pass. Distinguish current behavior, selected target, historical rationale, and unanswered choices beside each claim. Direct-source access does not grant permission to edit another owner or reusable knowledge.
+3. **Check the excerpts.** Inspect changed ranges and known related qualifications through supported readers or already returned current values before handoff. If evidence, ownership, or approval prevents reconciliation, state the specific remaining inconsistency instead of claiming it is complete.
+
+These steps apply to meaningful changes, not every read or routine write. They require neither a whole-store search nor a redundant full-document reread. Each document/checkpoint transaction protects its own data; a multi-document maintenance pass is not one atomic transaction, and successful writes do not certify semantic consistency.
+
+### Fictional changed-direction example
+
+A project still runs **Runtime A** but selects **Runtime B** as its target. Two user choices settle retention of disposable app-owned proof-of-concept sessions and use of the configured resource profile for new app-owned sessions. Recovery remains unanswered. The current opening alone is not enough:
+
+| Surface                      | Before the choices                                    | Reconciled excerpt                                                                                                                                                                                                                                                          |
+| ---------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Opening                      | Runtime choice is open; three choices are pending.    | Runtime A remains executable. Runtime B is selected, not implemented. Two choices are settled; recovery remains open.                                                                                                                                                       |
+| Companion explanation        | Compare A and B before selecting an engine.           | B is selected. The A comparison remains historical rationale, not a reopened selection.                                                                                                                                                                                     |
+| Resource prerequisite        | New sessions require the restricted resource profile. | New app-owned sessions use the selected configured profile, with native approvals intact. The old restricted profile explains the earlier baseline; it is not the current prerequisite. No unrelated host history, configuration, or authentication deletion is authorized. |
+| Readiness                    | Settle all three choices before building.             | Retention and configured-profile choices are settled. Recovery still needs an answer; the design is not build-ready.                                                                                                                                                        |
+| Visible finding and question | Three decisions are unresolved.                       | The finding records the two selected choices and their scope. Only the recovery question remains unresolved; the two answers cannot resolve it implicitly.                                                                                                                  |
+
+A correct opening plus an old restricted-profile prerequisite would fail this example even if every anchored edit succeeded. Preserve the old reasons where useful, but qualify them locally. This is a documentation example, not a scripted model test or evidence of improved model adherence; tests can prove guidance delivery and retained tool behavior, not that an agent will reconcile every claim.
+
 ## SQLite Schema 3 / Project 4 Invariants
 
 > **Do not break compatibility constants:** `shared/database.ts` validates exact DDL equality against `sqlite_schema`, `PRAGMA user_version = 3`, `PRAGMA journal_mode = wal`, `store_metadata.application = "pi-todo"`, and `store_metadata.context_model = "4"`. Renaming `"pi-todo"` or altering DDL breaks existing stores.

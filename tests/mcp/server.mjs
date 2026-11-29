@@ -117,6 +117,11 @@ try {
   assert.equal(attached.structuredContent.selected, projectId);
   assert.equal(attached.structuredContent.brief.context_model, 2);
   assert.doesNotMatch(attached.structuredContent.guidance, /codemode|pi-history/);
+  assert.match(
+    attached.structuredContent.guidance,
+    /identify the old rule and affected representations/,
+  );
+  assert.match(attached.structuredContent.guidance, /Before handoff, inspect the changed excerpts/);
 
   // 4. Detach blocked until checkpoint or ack; malformed ack & malformed _session_id must NOT unlock detach
   const blockedDetach = await call("context", { action: "detach" });

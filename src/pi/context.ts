@@ -1,13 +1,12 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { checkpointMessage } from "../core/projects/session.ts";
 import { preservationType } from "./compaction.ts";
 
-export const contextType = "todo-context-v1";
-export const driftType = "todo-context-drift-v1";
-export const sizeType = "todo-context-size-warning-v1";
-export const usageType = "todo-context-usage-warning-v1";
-export const detachedType = "todo-context-detached-v1";
-export const anchorEntry = "todo-context-anchor-v1";
+export const contextType = "context-brief-v1";
+export const driftType = "context-drift-v1";
+export const sizeType = "context-size-warning-v1";
+export const usageType = "context-usage-warning-v1";
+export const detachedType = "context-detached-v1";
+export const anchorEntry = "context-anchor-v1";
 export type ContextNote = {
   role: "custom";
   customType: string;
@@ -30,15 +29,14 @@ const ownedTypes = new Set([
   sizeType,
   usageType,
   detachedType,
-  checkpointMessage,
   preservationType,
 ]);
-export const isTodoNote = (message: any) => ownedTypes.has(message.customType);
+export const isContextNote = (message: any) => ownedTypes.has(message.customType);
 // Identity only, never content: tool results can share timestamps but have distinct call IDs.
 export const messageKey = (message: any) =>
   JSON.stringify([message.role, message.timestamp, message.toolCallId, message.responseId]);
 export const ordinaryMessages = (messages: AgentMessage[]) =>
-  messages.filter((message) => !isTodoNote(message));
+  messages.filter((message) => !isContextNote(message));
 
 export function hasMissingAnchor(
   messages: AgentMessage[],

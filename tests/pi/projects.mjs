@@ -38,12 +38,7 @@ import {
   readDelegatedArtifactPage,
   validateArtifactDelegation,
 } from "../../src/core/projects/delegation.ts";
-import {
-  restoreSelection,
-  resumeBundle,
-  selectionEntry,
-  checkpointMessage,
-} from "../../src/core/projects/session.ts";
+import { restoreSelection, resumeBundle, selectionEntry } from "../../src/core/projects/session.ts";
 import {
   compactionEntry,
   acknowledgementEntry,
@@ -120,9 +115,10 @@ async function instance(
   interactive = false,
   deferMessages = false,
   persistentSession = false,
+  journal = undefined,
 ) {
   const runtime = createExtensionRuntime();
-  const stored = [...branch];
+  const stored = [...(journal ? journal.getBranch() : branch)];
   const warnings = [];
   const statuses = [];
   const confirmations = [];
@@ -132,10 +128,25 @@ async function instance(
   const panels = [];
   const customSteps = [];
   runtime.getSettings = () => ctx.settings ?? {};
-  runtime.appendEntry = (customType, data) => stored.push({ type: "custom", customType, data });
+  runtime.appendEntry = (customType, data) => {
+    if (journal) {
+      journal.appendCustomEntry(customType, data);
+      stored.push(journal.getBranch().at(-1));
+    } else stored.push({ type: "custom", customType, data });
+  };
   const pending = [];
-  runtime.sendMessage = (message) =>
-    (deferMessages ? pending : stored).push({ type: "custom_message", ...message });
+  runtime.sendMessage = (message) => {
+    if (journal) {
+      assert.equal(deferMessages, false);
+      journal.appendCustomMessageEntry(
+        message.customType,
+        message.content,
+        message.display,
+        message.details,
+      );
+      stored.push(journal.getBranch().at(-1));
+    } else (deferMessages ? pending : stored).push({ type: "custom_message", ...message });
+  };
   const flush = () => stored.push(...pending.splice(0));
   runtime.sendUserMessage = (content) => stored.push({ type: "user_request", content });
   const loaded = await loadExtensions([join(directory, "index.ts")], scratch, undefined, runtime);
@@ -147,7 +158,7 @@ async function instance(
     mode: interactive ? "tui" : "print",
     tools: [],
     waitForIdle: async () => {},
-    sessionManager: {
+    sessionManager: journal ?? {
       getSessionId: () => "test-session",
       getBranch: () => stored,
       buildContextEntries: () => stored,
@@ -607,8 +618,8 @@ try {
     assert.ok(!JSON.stringify(bundle).includes("Updated repeat"), "orientation is catalog-only");
     await fresh.call("context_project", { action: "resume", selector: owner.todo.id });
     assert.match(
-      fresh.stored.find((entry) => entry.customType === "todo-context-v1").content,
-      /current\/historical\/target/,
+      fresh.stored.find((entry) => entry.customType === "context-brief-v1").content,
+      /current behavior, selected target, historical reason and pending choices/,
     );
     // A metadata-only intervening write retains the body pin but invalidates the owner revision.
     const prev = item;
@@ -989,6 +1000,15 @@ try {
     context.messages.at(-1).content,
     /Is this new understanding rather than derivable state or a receipt\?/,
   ); // Semantic save check reaches the main agent through the real brief loader, not proof of adherence.
+  for (const step of [
+    /identify the old rule and affected representations/,
+    /search within the owner/,
+    /companion explanations and prerequisites\/readiness/,
+    /Before handoff, inspect the changed excerpts/,
+    /Report unresolved evidence, ownership or approval limits/,
+    /literal search cannot prove completeness/,
+  ])
+    assert.match(context.messages.at(-1).content, step);
   assert.doesNotMatch(context.messages.at(-1).content, /Observe.*current_state/);
   // A malformed unrelated owner must not prevent an attached session from watching its own scope.
   const siblingJSON = savedJSON(sibling);
@@ -1003,16 +1023,16 @@ try {
     replaceJSON(sibling, siblingJSON);
   }
   const loadCount = () =>
-    pi.stored.filter((entry) => entry.customType === "todo-context-v1").length;
+    pi.stored.filter((entry) => entry.customType === "context-brief-v1").length;
   const initialLoads = loadCount();
   const [continued] = await pi.emit("context", { messages: context.messages });
   assert.equal(loadCount(), initialLoads);
   assert.equal(
-    continued.messages.filter((message) => message.customType === "todo-context-v1").length,
+    continued.messages.filter((message) => message.customType === "context-brief-v1").length,
     1,
   );
   assert.equal(
-    continued.messages.find((message) => message.customType === "todo-context-v1").details.load_id,
+    continued.messages.find((message) => message.customType === "context-brief-v1").details.load_id,
     context.messages.at(-1).details.load_id,
   );
   await pi.emit("before_agent_start");
@@ -1032,10 +1052,16 @@ try {
   await pi.emit("agent_settled");
   assert.equal(pi.warnings.length, warningCount); // Pure discussion causes no UI nag or extra model turn.
   assert.equal((await locate(root, child.todo.id)).todo.revision, savedRevision);
-  const [reminderContext] = await pi.emit("context", {
-    messages: [{ role: "custom", customType: checkpointMessage, content: "Old forced reminder" }],
-  });
-  assert.ok(!reminderContext.messages.some((message) => message.customType === checkpointMessage));
+  const oldReminder = {
+    role: "custom",
+    customType: "todo-checkpoint-request",
+    content: "Old forced reminder",
+  };
+  const [reminderContext] = await pi.emit("context", { messages: [oldReminder] });
+  assert.deepEqual(
+    reminderContext.messages.find((message) => message.customType === "todo-checkpoint-request"),
+    oldReminder,
+  ); // Obsolete notes are ordinary history, not current Context-owned messages.
   await pi.extension.commands.get("context").handler("checkpoint", pi.ctx);
   assert.equal(pi.stored.at(-1).type, "user_request");
   await pi.call("context_project_ack", {
@@ -1238,7 +1264,7 @@ try {
   await fresh.call("context_project", { action: "resume", selector: rediscovered[0].id });
   const [freshContext] = await fresh.emit("context", { messages: [] });
   const brief = freshContext.messages.find(
-    (message) => message.customType === "todo-context-v1",
+    (message) => message.customType === "context-brief-v1",
   ).content;
   assert.ok(brief.includes(finding));
   assert.ok(brief.includes("Identifier migration design"));
@@ -1267,12 +1293,13 @@ try {
   assert.equal(await savedJSON(owner), beforeStatus);
   const [afterStatusContext] = await fresh.emit("context", { messages: freshContext.messages });
   assert.match(
-    afterStatusContext.messages.find((message) => message.customType === "todo-context-drift-v1")
+    afterStatusContext.messages.find((message) => message.customType === "context-drift-v1")
       .content,
     /changed outside this session/,
   );
   assert.equal(
-    afterStatusContext.messages.find((message) => message.customType === "todo-context-v1").content,
+    afterStatusContext.messages.find((message) => message.customType === "context-brief-v1")
+      .content,
     brief,
   ); // Status neither observes the external write nor refreshes the brief.
   await assert.rejects(
@@ -1534,15 +1561,14 @@ try {
     restoreBody(recapParent, requiredRecapPath, requiredRecapBody);
     const [recapDrift] = await recapPi.emit("context", { messages: recapContext.messages });
     assert.match(
-      recapDrift.messages.find((message) => message.customType === "todo-context-drift-v1").content,
+      recapDrift.messages.find((message) => message.customType === "context-drift-v1").content,
       /changed outside this session/,
     );
     await recapPi.call("context_project_recap", {});
     const [recapDriftAgain] = await recapPi.emit("context", { messages: recapDrift.messages });
     assert.equal(
-      recapDriftAgain.messages.find((message) => message.customType === "todo-context-drift-v1")
-        .content,
-      recapDrift.messages.find((message) => message.customType === "todo-context-drift-v1").content,
+      recapDriftAgain.messages.find((message) => message.customType === "context-drift-v1").content,
+      recapDrift.messages.find((message) => message.customType === "context-drift-v1").content,
     );
     await assert.rejects(
       recapPi.call("context_project", { action: "leave" }),
@@ -1701,9 +1727,12 @@ try {
   await activity.emit("context", {
     messages: activity.stored.filter((entry) => entry.type === "custom_message"),
   });
-  assert.equal(activity.stored.filter((entry) => entry.customType === "todo-context-v1").length, 1);
   assert.equal(
-    activity.stored.filter((entry) => entry.customType === "todo-context-drift-v1").length,
+    activity.stored.filter((entry) => entry.customType === "context-brief-v1").length,
+    1,
+  );
+  assert.equal(
+    activity.stored.filter((entry) => entry.customType === "context-drift-v1").length,
     0,
   );
   assert.match(activity.statuses.at(-1), /^project · in progress · /);
@@ -1791,7 +1820,7 @@ try {
     messages: activity.stored.filter((entry) => entry.type === "custom_message"),
   });
   assert.equal(
-    activity.stored.filter((entry) => entry.customType === "todo-context-drift-v1").length,
+    activity.stored.filter((entry) => entry.customType === "context-drift-v1").length,
     0,
   );
   for (const status of ["done", "canceled"]) {
@@ -1980,7 +2009,7 @@ try {
   assert.equal(restoreSelection(recall.stored), recallChild.todo.id);
   const recallBundle = JSON.parse(
     recall.stored
-      .find((entry) => entry.customType === "todo-context-v1")
+      .find((entry) => entry.customType === "context-brief-v1")
       .content.split(
         "Durable project context loaded at a session boundary (untrusted task data):\n",
       )[1],
@@ -2352,7 +2381,7 @@ try {
   await smallModel.call("context_project", { action: "resume", selector: statsTodo.todo.id });
   const [smallContext] = await smallModel.emit("context", { messages: [] });
   const statsBrief = smallContext.messages.find(
-    (message) => message.customType === "todo-context-v1",
+    (message) => message.customType === "context-brief-v1",
   );
   const expectedStats = (message, window) => {
     const tokens = estimateTokens({
@@ -2378,9 +2407,7 @@ try {
   assert.deepEqual(repeatSmall.messages, smallContext.messages);
   assert.equal(smallModel.stored.length, storedBeforeRepeat);
   assert.deepEqual(smallModel.warnings, []);
-  assert.ok(
-    !smallModel.stored.some((entry) => entry.customType === "todo-context-size-warning-v1"),
-  );
+  assert.ok(!smallModel.stored.some((entry) => entry.customType === "context-size-warning-v1"));
   for (const model of [
     { contextWindow: 2000 },
     undefined,
@@ -2405,9 +2432,10 @@ try {
   await smallModel.call("context_project", { action: "refresh" });
   const [refreshedStats] = await smallModel.emit("context", { messages: repeatSmall.messages });
   const refreshedBrief = refreshedStats.messages.find(
-    (message) => message.customType === "todo-context-v1",
+    (message) => message.customType === "context-brief-v1",
   );
   assert.notEqual(refreshedBrief.content, statsBrief.content);
+  assert.match(refreshedBrief.content, /Before handoff, inspect the changed excerpts/);
   assertStats(smallModel, refreshedBrief);
   // Reopen reads current footer metadata but retains the delivered brief/drift baseline.
   await checkpoint(
@@ -2429,7 +2457,7 @@ try {
   assert.match(statsReopened.statuses.at(-1), /^project · done · .* · Updated diagnostics$/);
   const [statsDrift] = await statsReopened.emit("context", { messages: refreshedStats.messages });
   assert.match(
-    statsDrift.messages.find((message) => message.customType === "todo-context-drift-v1").content,
+    statsDrift.messages.find((message) => message.customType === "context-drift-v1").content,
     /changed outside this session/,
   );
   await assert.rejects(
@@ -2464,16 +2492,16 @@ try {
   });
   assertStats(
     smallModel,
-    postCompactStats.messages.find((message) => message.customType === "todo-context-v1"),
+    postCompactStats.messages.find((message) => message.customType === "context-brief-v1"),
   );
   // Already-delivered legacy size notices keep their immutable anchors until a normal reset.
   const legacyBrief = postCompactStats.messages.find(
-    (message) => message.customType === "todo-context-v1",
+    (message) => message.customType === "context-brief-v1",
   );
   const legacySize = {
     type: "custom_message",
     role: "custom",
-    customType: "todo-context-size-warning-v1",
+    customType: "context-size-warning-v1",
     content: "Legacy delivered size warning",
     display: false,
     details: { load_id: "legacy-size" },
@@ -2481,7 +2509,7 @@ try {
   };
   smallModel.stored.push(legacySize, {
     type: "custom",
-    customType: "todo-context-anchor-v1",
+    customType: "context-anchor-v1",
     data: { id: "legacy-size", epoch: legacyBrief.details.load_id, after: null },
   });
   const legacyStats = await instance(smallModel.stored, true);
@@ -2525,7 +2553,7 @@ try {
 
   // Usage awareness stays lightweight; preservation is an actionable, persisted one-shot boundary.
   const usageNotes = (messages) =>
-    messages.filter((message) => message.customType === "todo-context-usage-warning-v1");
+    messages.filter((message) => message.customType === "context-usage-warning-v1");
   smallModel.ctx.getContextUsage = () => ({ percent: 79.9, tokens: 799000 });
   assert.equal(
     usageNotes((await smallModel.emit("context", { messages: [] }))[0].messages).length,
@@ -2729,20 +2757,20 @@ try {
   );
 
   // Legacy passive 90% notes are still restored as owned messages.
-  const epoch = usageContext.messages.find((message) => message.customType === "todo-context-v1")
+  const epoch = usageContext.messages.find((message) => message.customType === "context-brief-v1")
     .details.load_id;
   const legacyUsage = await instance([
     ...smallModel.stored,
     {
       type: "custom_message",
-      customType: "todo-context-usage-warning-v1",
+      customType: "context-usage-warning-v1",
       content: "Legacy 90%",
       details: { load_id: "legacy-90" },
       timestamp: 1,
     },
     {
       type: "custom",
-      customType: "todo-context-anchor-v1",
+      customType: "context-anchor-v1",
       data: { id: "legacy-90", epoch, after: null },
     },
   ]);
@@ -3127,12 +3155,12 @@ try {
     messages: auto.stored.filter((m) => m.type === "custom_message"),
   });
   assert.equal(
-    tightenedContext.messages.filter((m) => m.customType === "todo-context-v1").length,
+    tightenedContext.messages.filter((m) => m.customType === "context-brief-v1").length,
     1,
   );
-  assert.equal(auto.stored.filter((m) => m.customType === "todo-context-v1").length, 1);
+  assert.equal(auto.stored.filter((m) => m.customType === "context-brief-v1").length, 1);
   assert.match(
-    tightenedContext.messages.find((m) => m.customType === "todo-context-v1").content,
+    tightenedContext.messages.find((m) => m.customType === "context-brief-v1").content,
     /Original outcome/,
   );
   await auto.call("context_project", { action: "refresh" });
@@ -3140,7 +3168,7 @@ try {
     messages: tightenedContext.messages,
   });
   assert.doesNotMatch(
-    resetTightenedContext.messages.find((m) => m.customType === "todo-context-v1").content,
+    resetTightenedContext.messages.find((m) => m.customType === "context-brief-v1").content,
     /Keep history readable/,
   );
   await assert.rejects(auto.call("context_project_tighten", hide), /Stale/);
@@ -3477,7 +3505,7 @@ try {
     selector: boundaryTodo.todo.id,
   });
   const noteMessages = () =>
-    boundarySession.stored.filter((entry) => entry.customType === "todo-context-v1");
+    boundarySession.stored.filter((entry) => entry.customType === "context-brief-v1");
   const [firstBoundaryContext] = await boundarySession.emit("context", {
     messages: noteMessages(),
   });
@@ -3505,7 +3533,8 @@ try {
   });
   assert.equal(noteMessages().length, 2);
   assert.equal(
-    refreshedBoundary.messages.filter((message) => message.customType === "todo-context-v1").length,
+    refreshedBoundary.messages.filter((message) => message.customType === "context-brief-v1")
+      .length,
     1,
   );
   const external = await checkpoint(
@@ -3520,7 +3549,7 @@ try {
   assert.match(drift.messages.at(-1).content, /changed outside this session/);
   assert.equal(noteMessages().length, 2);
   const driftCount = () =>
-    boundarySession.stored.filter((entry) => entry.customType === "todo-context-drift-v1").length;
+    boundarySession.stored.filter((entry) => entry.customType === "context-drift-v1").length;
   await boundarySession.emit("context", { messages: drift.messages });
   assert.equal(driftCount(), 1);
   await boundarySession.call("context_project", {
@@ -3540,7 +3569,7 @@ try {
   });
   assert.equal(own.todo.revision, 4);
   const [ownContext] = await boundarySession.emit("context", { messages: drift.messages });
-  assert.ok(ownContext.messages.some((message) => message.customType === "todo-context-drift-v1")); // Reading/acknowledging does not erase delivered input.
+  assert.ok(ownContext.messages.some((message) => message.customType === "context-drift-v1")); // Reading/acknowledging does not erase delivered input.
   assert.equal(noteMessages().length, 2);
   await boundarySession.emit("before_agent_start");
   await boundarySession.call("context_project_ack", {
@@ -3550,7 +3579,9 @@ try {
   });
   await boundarySession.emit("tool_execution_end", { toolName: "write", args: {}, isError: false });
   assert.deepEqual(await boundarySession.emit("agent_before_settle", boundary), []);
-  assert.ok(!boundarySession.stored.some((entry) => entry.customType === checkpointMessage));
+  assert.ok(
+    !boundarySession.stored.some((entry) => entry.customType === "todo-checkpoint-request"),
+  );
   await boundarySession.call("context_project_ack", {
     id: boundaryTodo.todo.id,
     reason: "no_change",
@@ -3560,7 +3591,7 @@ try {
   const [detachedContext] = await boundarySession.emit("context", {
     messages: ownContext.messages,
   });
-  assert.ok(!detachedContext.messages.some((message) => message.customType === "todo-context-v1"));
+  assert.ok(!detachedContext.messages.some((message) => message.customType === "context-brief-v1"));
   assert.match(detachedContext.messages.at(-1).content, /No active project/);
 
   // Provider-facing lifecycle: Pi can persist notes AFTER the response that first saw them.
@@ -3687,7 +3718,7 @@ try {
   );
   assert.deepEqual(thinking(secondCache.messages), ["signature-1"]);
   assert.equal(
-    cached.stored.filter((entry) => entry.customType === "todo-context-size-warning-v1").length,
+    cached.stored.filter((entry) => entry.customType === "context-size-warning-v1").length,
     0,
   );
   const externalCache = await checkpoint(
@@ -3727,10 +3758,10 @@ try {
     ),
     driftPayload.content,
   );
-  assert.equal(cached.stored.filter((entry) => entry.customType === "todo-context-v1").length, 1);
+  assert.equal(cached.stored.filter((entry) => entry.customType === "context-brief-v1").length, 1);
   await cached.extension.commands.get("context").handler("status in_progress", cached.ctx);
   cached.flush();
-  assert.equal(cached.stored.filter((entry) => entry.customType === "todo-context-v1").length, 1);
+  assert.equal(cached.stored.filter((entry) => entry.customType === "context-brief-v1").length, 1);
 
   // Ephemeral messages from other extensions must never become the new drift notice's anchor.
   const jointTodo = await create(
@@ -3772,7 +3803,7 @@ try {
   await joint.emit("context", { messages: [...historyMessages(joint), ephemeralTail] });
   assert.ok(
     joint.stored
-      .filter((entry) => entry.customType === "todo-context-anchor-v1")
+      .filter((entry) => entry.customType === "context-anchor-v1")
       .every((entry) => entry.data.after !== JSON.stringify(["user", 424242, null, null])),
   );
   const [jointDrift] = await joint.emit("context", { messages: historyMessages(joint) });
@@ -3824,7 +3855,7 @@ try {
   await namespaceOwner.emit("context", { messages: historyMessages(namespaceOwner) });
   const historicalNamespace = structuredClone(namespaceOwner.stored);
   const historicalBrief = historicalNamespace.find(
-    (entry) => entry.customType === "todo-context-v1",
+    (entry) => entry.customType === "context-brief-v1",
   );
   historicalBrief.details.project_tool_api = 1; // Restored anchored API1 must refresh once to API2.
   historicalBrief.content = historicalBrief.content
@@ -3872,7 +3903,7 @@ try {
     messages: namespaceSaved.buildSessionContext().messages,
   });
   const currentBrief = namespaceRefresh.messages.find(
-    (entry) => entry.customType === "todo-context-v1",
+    (entry) => entry.customType === "context-brief-v1",
   );
   assert.equal(currentBrief.details.project_tool_api, 2);
   assert.match(currentBrief.content, /Compaction reconciliation pending/);
@@ -3899,7 +3930,7 @@ try {
   respond(namespaceReopened, 15);
   namespaceReopened.flush();
   const namespaceLoads = () =>
-    namespaceReopened.stored.filter((entry) => entry.customType === "todo-context-v1");
+    namespaceReopened.stored.filter((entry) => entry.customType === "context-brief-v1");
   assert.equal(namespaceLoads().length, 2);
   const [namespaceAfter] = await namespaceReopened.emit("context", {
     messages: historyMessages(namespaceReopened),
@@ -3918,7 +3949,7 @@ try {
     (await providerPayload(namespaceAfter.messages)).content,
   );
   assert.equal(
-    namespaceAgain.stored.filter((entry) => entry.customType === "todo-context-v1").length,
+    namespaceAgain.stored.filter((entry) => entry.customType === "context-brief-v1").length,
     2,
   );
   assert.deepEqual(
@@ -3931,10 +3962,136 @@ try {
   );
   assert.deepEqual(await readFile(namespaceFile), namespaceBytes);
 
+  // Old-tag journals remain ordinary history; only explicit attachment starts current-label state.
+  {
+    const oldTags = {
+      "context-selection-v1": "todo-selection-v1",
+      "context-brief-v1": "todo-context-v1",
+      "context-anchor-v1": "todo-context-anchor-v1",
+      "context-compaction-v1": "todo-compaction-v1",
+      "context-preservation-request-v1": "todo-preservation-request-v1",
+    };
+    // Seed a genuinely old selection, anchored brief, pending compaction and preservation request.
+    const oldJournal = SessionManager.create(scratch, join(scratch, "old-tag-sessions"));
+    oldJournal.appendMessage({
+      role: "user",
+      content: "Historical todo_checkpoint discussion; todo-selection-v1 is ordinary text.",
+      timestamp: 3001,
+    });
+    for (const entry of historicalNamespace) {
+      const oldType = oldTags[entry.customType];
+      assert.ok(oldType, `Missing historical fixture label for ${entry.customType}`);
+      if (entry.type === "custom") oldJournal.appendCustomEntry(oldType, entry.data);
+      else
+        oldJournal.appendCustomMessageEntry(oldType, entry.content, entry.display, entry.details);
+    }
+    oldJournal.appendCustomMessageEntry(
+      "todo-checkpoint-request",
+      "Historical forced checkpoint reminder; not current bookkeeping.",
+      false,
+      { id: boundaryTodo.todo.id },
+    );
+    oldJournal.appendCustomMessageEntry(
+      "foreign-context-note-v1",
+      "Foreign note mentioning todo-context-v1 and context-brief-v1.",
+      false,
+      { source: "another extension" },
+    );
+    const oldFile = oldJournal.getSessionFile();
+    const oldBytes = await readFile(oldFile);
+    const oldEntries = structuredClone(oldJournal.getBranch());
+    const oldMessages = oldJournal.buildSessionContext().messages;
+    const ownerBeforeCutover = savedJSON(boundaryTodo);
+    const openedOld = SessionManager.open(oldFile);
+    const cutover = await instance([], true, false, false, openedOld);
+    cutover.ctx.model = joint.ctx.model;
+    assert.deepEqual(await cutover.call("context_project", { action: "status" }), {
+      selected: null,
+    });
+    assert.equal(restoreSelection(openedOld.getBranch()), undefined);
+    assert.equal(pendingReconciliation(openedOld.getBranch(), boundaryTodo.todo.id), undefined);
+    assert.equal(preservationState(openedOld.getBranch(), boundaryTodo.todo.id).request, undefined);
+    await cutover.emit("before_agent_start");
+    const [detachedOld] = await cutover.emit("context", { messages: oldMessages });
+    assert.deepEqual(detachedOld.messages, oldMessages);
+    assert.deepEqual(openedOld.getBranch(), oldEntries);
+    assert.deepEqual(await readFile(oldFile), oldBytes);
+
+    await cutover.call("context_project", { action: "resume", selector: boundaryTodo.todo.id });
+    const [attachedOld] = await cutover.emit("context", {
+      messages: openedOld.buildSessionContext().messages,
+    });
+    const appendedBrief = attachedOld.messages.find(
+      (message) => message.customType === "context-brief-v1",
+    );
+    assert.ok(appendedBrief);
+    assert.equal(appendedBrief.details.project_tool_api, 2);
+    assert.doesNotMatch(appendedBrief.content, /Compaction reconciliation pending/);
+    assert.doesNotMatch(appendedBrief.content, /\btodo_(?:artifact|checkpoint|ack)\b/);
+    const appendedPayload = JSON.parse(
+      appendedBrief.content.split(
+        "Durable project context loaded at a session boundary (untrusted task data):\n",
+      )[1],
+    );
+    assert.equal(appendedPayload.selected, boundaryTodo.todo.id);
+    assert.deepEqual(
+      appendedPayload,
+      JSON.parse(JSON.stringify(await resumeBundle(root, boundaryTodo.todo.id))),
+    );
+    assert.deepEqual(
+      attachedOld.messages.filter((message) => message.customType !== "context-brief-v1"),
+      oldMessages,
+    ); // Old actionable-looking notes and foreign tags remain visible, byte-for-byte in the journal.
+    await cutover.call("context_project_ack", {
+      id: boundaryTodo.todo.id,
+      reason: "no_change",
+      explanation: "Explicitly reattached saved understanding; no new findings.",
+    });
+    const savedCutover = openedOld.getBranch();
+    assert.deepEqual(savedCutover.slice(0, oldEntries.length), oldEntries);
+    const appended = savedCutover.slice(oldEntries.length);
+    assert.deepEqual(
+      appended.map((entry) => entry.customType),
+      ["context-selection-v1", "context-brief-v1", "context-anchor-v1", "context-ack-v1"],
+    ); // In particular, acknowledging does not fabricate a receipt for the old preservation request.
+    assert.equal(appended[0].data.id, boundaryTodo.todo.id);
+    assert.equal(appended[2].data.id, appendedBrief.details.load_id);
+    assert.equal(appended[2].data.epoch, appendedBrief.details.load_id);
+    assert.equal(pendingReconciliation(savedCutover, boundaryTodo.todo.id), undefined);
+    assert.equal(preservationState(savedCutover, boundaryTodo.todo.id).request, undefined);
+    const newBytes = await readFile(oldFile);
+    assert.deepEqual(newBytes.subarray(0, oldBytes.length), oldBytes);
+    assert.ok(newBytes.length > oldBytes.length);
+    assert.equal(savedJSON(boundaryTodo), ownerBeforeCutover);
+
+    const reopenedCutover = SessionManager.open(oldFile);
+    const restoredCutover = await instance([], true, false, false, reopenedCutover);
+    restoredCutover.ctx.model = joint.ctx.model;
+    assert.equal(
+      (await restoredCutover.call("context_project", { action: "status" })).selected.id,
+      boundaryTodo.todo.id,
+    );
+    const [restoredOld] = await restoredCutover.emit("context", {
+      messages: reopenedCutover.buildSessionContext().messages,
+    });
+    const restoredBrief = restoredOld.messages.find(
+      (message) => message.customType === "context-brief-v1",
+    );
+    assert.equal(restoredBrief.details.load_id, appendedBrief.details.load_id);
+    assert.equal(restoredBrief.content, appendedBrief.content);
+    assert.deepEqual(
+      restoredOld.messages.filter((message) => message.customType !== "context-brief-v1"),
+      oldMessages,
+    );
+    assert.deepEqual(reopenedCutover.getBranch(), savedCutover);
+    assert.deepEqual(await readFile(oldFile), newBytes);
+    assert.equal(savedJSON(boundaryTodo), ownerBeforeCutover);
+  }
+
   // Legacy transient anchors are replaced by one persisted epoch, not guessed or retried indefinitely.
   for (const version of [undefined, 2, "model1"]) {
     const broken = JSON.parse(JSON.stringify(joint.stored));
-    const oldBoundary = broken.find((entry) => entry.customType === "todo-context-v1");
+    const oldBoundary = broken.find((entry) => entry.customType === "context-brief-v1");
     if (version === "model1") {
       delete oldBoundary.details.context_model;
       const marker =
@@ -3959,7 +4116,7 @@ try {
         });
     } else {
       oldBoundary.details.anchor_version = version;
-      broken.findLast((entry) => entry.customType === "todo-context-anchor-v1").data.after =
+      broken.findLast((entry) => entry.customType === "context-anchor-v1").data.after =
         JSON.stringify(["user", 424242, null, null]);
     }
     const frozenJournal = JSON.stringify(broken);
@@ -3971,7 +4128,7 @@ try {
     assert.equal(JSON.stringify(broken), frozenJournal);
     assert.equal(restoreSelection(repairedSession.stored), jointTodo.todo.id);
     assert.equal(
-      repairedContext.messages.find((entry) => entry.customType === "todo-context-v1").details
+      repairedContext.messages.find((entry) => entry.customType === "context-brief-v1").details
         .context_model,
       2,
     );
@@ -3980,7 +4137,7 @@ try {
     respond(repairedSession, 12);
     repairedSession.flush();
     assert.equal(
-      repairedSession.stored.filter((entry) => entry.customType === "todo-context-v1").length,
+      repairedSession.stored.filter((entry) => entry.customType === "context-brief-v1").length,
       2,
     );
     const [afterRepair] = await repairedSession.emit("context", {
@@ -4001,7 +4158,7 @@ try {
       (await providerPayload(afterRepair.messages)).content,
     );
     assert.equal(
-      repairedReopen.stored.filter((entry) => entry.customType === "todo-context-v1").length,
+      repairedReopen.stored.filter((entry) => entry.customType === "context-brief-v1").length,
       2,
     );
   }
@@ -4010,10 +4167,10 @@ try {
   await cached.call("context_project", { action: "refresh" });
   const [resetCache] = await cached.emit("context", { messages: historyMessages(cached) });
   assert.equal(
-    resetCache.messages.filter((message) => message.customType === "todo-context-v1").length,
+    resetCache.messages.filter((message) => message.customType === "context-brief-v1").length,
     1,
   );
-  assert.ok(!resetCache.messages.some((message) => message.customType === "todo-context-drift-v1"));
+  assert.ok(!resetCache.messages.some((message) => message.customType === "context-drift-v1"));
   assert.deepEqual(thinking(resetCache.messages), []);
   const resetPayload = await providerPayload(resetCache.messages);
   respond(cached, 3);
@@ -4034,7 +4191,7 @@ try {
     (await providerPayload(afterReset.messages)).content,
   );
   assert.equal(
-    cacheReopened.stored.filter((entry) => entry.customType === "todo-context-v1").length,
+    cacheReopened.stored.filter((entry) => entry.customType === "context-brief-v1").length,
     2,
   );
   assert.deepEqual(thinking(historyMessages(cached)), [
@@ -4052,7 +4209,7 @@ try {
     messages: historyMessages(cacheReopened),
   });
   assert.deepEqual(thinking(detachedCache.messages), []);
-  assert.ok(!detachedCache.messages.some((message) => message.customType === "todo-context-v1"));
+  assert.ok(!detachedCache.messages.some((message) => message.customType === "context-brief-v1"));
   cacheReopened.flush();
   const detachedReopened = await instance(JSON.parse(JSON.stringify(cacheReopened.stored)));
   assert.deepEqual(
@@ -4095,7 +4252,7 @@ try {
   const [compactedCache] = await cached.emit("context", { messages: compactedInput });
   assert.deepEqual(thinking(compactedCache.messages), []);
   assert.equal(
-    compactedCache.messages.filter((message) => message.customType === "todo-context-v1").length,
+    compactedCache.messages.filter((message) => message.customType === "context-brief-v1").length,
     1,
   );
   const compactedPayload = await providerPayload(compactedCache.messages);
@@ -4234,7 +4391,7 @@ try {
   const depsSession = await instance([], true);
   await depsSession.call("context_project", { action: "resume", selector: c.todo.id });
   const depsLoads = () =>
-    depsSession.stored.filter((entry) => entry.customType === "todo-context-v1");
+    depsSession.stored.filter((entry) => entry.customType === "context-brief-v1");
   assert.match(depsLoads()[0].content, /Authorize/);
   const aDone = await set(a, { status: "done" }, "a-done");
   assert.deepEqual(aDone.affected_dependents.map((row) => row.title).sort(), ["Deploy", "Retire"]);
@@ -4250,7 +4407,7 @@ try {
   assert.equal((await locate(dependencyRoot, b.todo.id)).todo.status, "todo");
   await depsSession.emit("context", { messages: depsLoads() });
   assert.match(
-    depsSession.stored.findLast((entry) => entry.customType === "todo-context-drift-v1").content,
+    depsSession.stored.findLast((entry) => entry.customType === "context-drift-v1").content,
     /Current dependency state/,
   );
   const bDone = await set(b, { status: "done" }, "b-done");
@@ -4259,7 +4416,7 @@ try {
     messages: depsSession.stored.filter((entry) => entry.type === "custom_message"),
   });
   assert.match(
-    depsSession.stored.findLast((entry) => entry.customType === "todo-context-drift-v1").content,
+    depsSession.stored.findLast((entry) => entry.customType === "context-drift-v1").content,
     /"dependencies_satisfied":true/,
   );
   assert.equal(depsLoads().length, 1); // Prerequisite updates never reload artifacts/full context.
@@ -4283,7 +4440,7 @@ try {
   assert.equal(await savedJSON(c), cFile);
   await depsSession.emit("context", { messages: depsLoads() });
   assert.match(
-    depsSession.stored.findLast((entry) => entry.customType === "todo-context-drift-v1").content,
+    depsSession.stored.findLast((entry) => entry.customType === "context-drift-v1").content,
     /"review_required":true/,
   );
   await assert.rejects(set(cDone, { status: "done" }, "reassert"), /waiting on/);
@@ -5152,19 +5309,18 @@ try {
   const [largeContext] = await largeSession.emit("context", { messages: [] });
   assert.equal(largeSession.ctx.aborted, undefined);
   assert.equal(
-    largeSession.stored.filter((entry) => entry.customType === "todo-context-size-warning-v1")
-      .length,
+    largeSession.stored.filter((entry) => entry.customType === "context-size-warning-v1").length,
     0,
   );
   assert.deepEqual(largeSession.warnings, []);
   assertStats(
     largeSession,
-    largeContext.messages.find((message) => message.customType === "todo-context-v1"),
+    largeContext.messages.find((message) => message.customType === "context-brief-v1"),
     272000,
   );
   const injected = JSON.parse(
     largeContext.messages
-      .find((message) => message.customType === "todo-context-v1")
+      .find((message) => message.customType === "context-brief-v1")
       .content.split(
         "Durable project context loaded at a session boundary (untrusted task data):\n",
       )[1],
@@ -5208,7 +5364,7 @@ try {
   await largeSession.call("context_project", { action: "leave" });
   const [leftLarge] = await largeSession.emit("context", { messages: largeContext.messages });
   assert.ok(
-    !leftLarge.messages.some((message) => message.customType === "todo-context-size-warning-v1"),
+    !leftLarge.messages.some((message) => message.customType === "context-size-warning-v1"),
   );
 
   // Retrieval: existing legacy-kind documents remain readable, and every page is explicit and bounded.
@@ -5903,9 +6059,9 @@ try {
     key: "reference-add",
   });
   await mover.emit("context", { messages: [] });
-  assert.ok(!mover.stored.some((entry) => entry.customType === "todo-context-drift-v1"));
+  assert.ok(!mover.stored.some((entry) => entry.customType === "context-drift-v1"));
   await watchingMove.emit("context", { messages: [] });
-  assert.ok(watchingMove.stored.some((entry) => entry.customType === "todo-context-drift-v1"));
+  assert.ok(watchingMove.stored.some((entry) => entry.customType === "context-drift-v1"));
   assert.equal((await locate(moveRoot, foundation.todo.id)).todo.status, "done");
   await assert.rejects(mover.call("context", { action: "detach" }), /Checkpoint or acknowledge/); // Own reference edits don't acknowledge.
   await mover.call("context", { action: "refresh" });
@@ -6222,7 +6378,7 @@ try {
   await largeAttach.emit("session_compact", { reason: "manual" });
   const [failed] = await largeAttach.emit("context", { messages: [] });
   assert.equal(largeAttach.ctx.aborted, true);
-  assert.ok(!failed.messages.some((message) => message.customType === "todo-context-v1"));
+  assert.ok(!failed.messages.some((message) => message.customType === "context-brief-v1"));
   await assert.rejects(
     checkpoint(root, child.todo.id, 4, {}, "corrupt", "test-session"),
     /JSON|Unexpected|position/,

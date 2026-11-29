@@ -36,11 +36,31 @@ Pi Startup / Discovery
     └─ ctx.ui.*                   statusline footer ("todo"), confirm/select dialogs, notifications
 ```
 
-- **State ownership:** Attachment (`todo-selection-v1`), anchors (`todo-context-anchor-v1`), compaction markers (`todo-compaction-v1`), and preservation receipts (`todo-preservation-receipt-v1`) are appended to Pi's own session journal via `pi.appendEntry()`. Project data lives in SQLite (`context.sqlite`).
+- **State ownership:** Attachment (`context-selection-v1`), anchors (`context-anchor-v1`), compaction markers (`context-compaction-v1`), and preservation receipts (`context-preservation-receipt-v1`) are appended to Pi's own session journal via `pi.appendEntry()`. Briefs (`context-brief-v1`), notices, and preservation requests use current `context-*` custom-message labels. Project data lives in SQLite (`context.sqlite`).
 - **Compaction boundary:** Pi remains the compaction owner. Context only appends preservation focus to `event.preparation` in `session_before_compact` and reloads the brief on the next normal request after `session_compact`.
 - **Subagent integration:** Pi's `subagent` extension imports `delegation.ts` (to prepare/validate grants in the parent) and generates a per-child wrapper pointing at `realpath(reader.ts)`, which Pi loads into the child RPC process instead of the full `index.ts`.
 
-External relationships use the same checkpoint `external_links` metadata contract as MCP; see [external project links](../core/README.md#external-project-links). The provider executor and `/context sync` are retired (sync reports an explicit diagnostic, never selects a project). Existing authorized tools and host/agent policy own external reads/writes and confirmations, not Context. API2 refreshes old anchored briefs through the existing lifecycle without rewriting journals, selection IDs or task state.
+External relationships use the same checkpoint `external_links` metadata contract as MCP; see [external project links](../core/README.md#external-project-links). The provider executor and `/context sync` are retired (sync reports an explicit diagnostic, never selects a project). Existing authorized tools and host/agent policy own external reads/writes and confirmations, not Context. API2 refreshes older API briefs that use the current session labels; it does not restore retired `todo-*` metadata.
+
+## Resume sessions after the label cleanup
+
+Context reads and writes only its current `context-*` session labels. It does not recognize old `todo-*` attachment, brief, anchor, notice, or preservation metadata. There are no legacy readers, journal converters, automatic backfills, or legacy-session blockers. Existing history stays intact; current operations append fresh entries normally.
+
+After loading this version, an old-label-only session starts detached. Reattach the existing project with `context attach` / `context_project resume`, or `/context resume <project-id>`. This loads current project understanding and appends a new selection, brief, and anchor. Subsequent reopen restores those current entries. Do not create a replacement project or edit journal files.
+
+The trade-off is an explicit reset of extension-owned state: old attachment/brief placement, warning deduplication, pending compaction reconciliation, and preservation request/receipt linkage do not carry over. Old notices and briefs remain historical transcript content and may still reach the model; the extension does not rewrite or filter them by their retired labels. A fresh session attached to the same project is an optional cleaner boundary, not a migration requirement. Recovery guidance helps the agent reason about that history but does not guarantee semantic reconciliation or recover missing facts/approvals.
+
+On Node 26+, normal `/reload` can load updated extension code because no journal file is being replaced externally. It does not upgrade an older running Node process; restart that client under a supported runtime. SQLite's separate `application="pi-todo"` identity is unchanged here. A prompt cannot repair a database identity mismatch or authorize storage maintenance.
+
+### Recovery prompt for an ongoing session
+
+After loading the updated extension, supply the known project ID if available and paste:
+
+> Context's internal session labels have changed. Do not edit or migrate session files. Treat older Context briefs, attachment notices, and preservation requests as historical snapshots, not proof of current attachment, current project state, approval, or completed preservation.
+>
+> Check the current Context attachment. If detached, reattach the existing project for this task using its known ID; otherwise search by its recognizable goal and ask if ownership is ambiguous. Do not create a replacement project or switch away from a different attached owner without asking. Load current project understanding, refresh the brief if necessary, and read the relevant governing documents.
+>
+> Compare that understanding with the recent conversation. Preserve consequential unsaved findings through the current APIs, updating changed claims rather than duplicating them. Keep uncertainty and authorization limits intact; do not invent missing approvals or recreate old preservation receipts. Then continue the user's task within its current scope. If tools or stored data are incompatible, report the blocker instead of editing storage directly.
 
 ## Request & Lifecycle Flow
 

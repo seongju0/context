@@ -2,10 +2,10 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
 type CompactionPreparation = SessionBeforeCompactEvent["preparation"];
 
-export const compactionEntry = "todo-compaction-v1";
-export const acknowledgementEntry = "todo-ack-v1";
-export const preservationType = "todo-preservation-request-v1";
-export const preservationReceipt = "todo-preservation-receipt-v1";
+export const compactionEntry = "context-compaction-v1";
+export const acknowledgementEntry = "context-ack-v1";
+export const preservationType = "context-preservation-request-v1";
+export const preservationReceipt = "context-preservation-receipt-v1";
 export type PreservationOutcome = "checkpoint" | "no_change" | "needs_approval";
 
 /** Only committed entries on the active branch count, never boundary proposals. */

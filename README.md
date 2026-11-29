@@ -32,6 +32,28 @@ Find a project → Attach its saved understanding → Read relevant sources
 
 The library owns validation, revision checks, history, and transactional storage in local SQLite (`~/.local/share/context/context.sqlite` by default). Host adapters expose its tools and connect them to their conversation lifecycle. Your harness still owns execution permissions, task checklists, compaction, and subagent orchestration. Saved context is evidence, not permission or a guarantee that an agent will follow it correctly.
 
+## Tools available to the agent
+
+The Pi extension and the MCP server used by the Antigravity plugin expose the same 11 tools:
+
+| Tool                         | Purpose                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `context`                    | Discover projects and reusable knowledge; attach, refresh, or detach a project.                         |
+| `context_project`            | Create, list, search, and inspect projects; manage attachment and prerequisites.                        |
+| `context_project_recap`      | Gather read-only grounding for a project status recap.                                                  |
+| `context_project_search`     | Search saved findings, decisions, questions, references, and artifact text.                             |
+| `context_project_record`     | Read one saved record in bounded, revision-pinned pages.                                                |
+| `context_project_checkpoint` | Save findings, decisions, questions, prerequisites, external links, and project-state changes.          |
+| `context_project_artifact`   | Read or maintain substantial research/design documents, including pinned line reads and anchored edits. |
+| `context_project_tighten`    | Maintain brief visibility through explicit hide/restore and curation operations.                        |
+| `context_project_ack`        | Record that reconciliation needs no change, or that approval is needed.                                 |
+| `context_knowledge`          | Explicitly create and maintain reusable knowledge, including review, supersession, and history.         |
+| `context_link`               | Maintain internal associations and required-context references.                                         |
+
+The tools advertise their parameter schemas and permission requirements to the agent. Pi also supplies the human-facing `/context` command; it is not another agent tool. Session tasks, session-history search, and subagent orchestration belong to separate extensions. External links are checkpoint metadata, not a provider-sync capability.
+
+Delegated children using the optional [scoped reader](src/pi/README.md#subagent-scoped-reader-boundary) receive only assigned, version-pinned artifact reads—not the full tool set. See the [Pi guide](src/pi/README.md), [Antigravity plugin guide](src/antigravity/README.md), and [MCP guide](src/mcp/README.md) for host-specific setup and lifecycle behavior, and the [core guide](src/core/README.md#maintaining-current-understanding) for an example of keeping saved understanding current.
+
 ## Installation
 
 Requires **Node.js 26+**. Keep the checkout intact; adapters import the shared library.
@@ -44,7 +66,7 @@ npm ci
 
 Choose the integration you need:
 
-- **Pi — try in one session:** `pi -e "$CONTEXT_ROOT/src/pi/index.ts"`. See the [Pi guide](src/pi/README.md#installation) for a persistent install.
+- **Pi — try in one session:** `pi -e "$CONTEXT_ROOT/src/pi/index.ts"`. See the [Pi guide](src/pi/README.md#installation) for a persistent install. Existing sessions with retired `todo-*` metadata use [explicit reattachment and recovery guidance](src/pi/README.md#resume-sessions-after-the-label-cleanup), not journal conversion.
 - **Antigravity — register the plugin:**
   ```sh
   mkdir -p "$HOME/.gemini/config/plugins"

@@ -4,8 +4,7 @@ import { projectLinks } from "../links/links.ts";
 import { dependencyView, prerequisites } from "./dependencies.ts";
 import type { Todo } from "./state.ts";
 
-export const selectionEntry = "todo-selection-v1";
-export const checkpointMessage = "todo-checkpoint-request";
+export const selectionEntry = "context-selection-v1";
 export function restoreSelection(entries: readonly any[]): string | undefined {
   let id: string | undefined;
   for (const entry of entries)
