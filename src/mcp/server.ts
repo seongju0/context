@@ -55,14 +55,14 @@ import { mcpRecap, recapFormat } from "./recap.ts";
 const hostKind: GuidanceHost = process.env.CONTEXT_HOST === "antigravity" ? "antigravity" : "mcp";
 const processFallbackSessionId = `mcp-${randomUUID()}`;
 
-function jsonResult(data: unknown, display: unknown = data) {
+function formatJsonResult(data: unknown, display: unknown, mode: "bounded" | "complete") {
   const text = JSON.stringify(display, null, 2);
   return {
     content: [
       {
         type: "text" as const,
         text:
-          text.length <= 45000
+          mode === "complete" || text.length <= 45000
             ? text
             : `${text.slice(0, 45000)}\n[Display truncated; narrow the query or read in bounded pages.]`,
       },
@@ -72,6 +72,15 @@ function jsonResult(data: unknown, display: unknown = data) {
         ? (data as Record<string, unknown>)
         : { result: data },
   };
+}
+
+function jsonResult(data: unknown, display: unknown = data) {
+  return formatJsonResult(data, display, "bounded");
+}
+
+// Orientation has no narrowing or continuation input; keep its text recoverable in full.
+function orientationResult(data: unknown) {
+  return formatJsonResult(data, data, "complete");
 }
 
 function pageMcpResult<T extends object>(data: T, text: string) {
@@ -327,9 +336,9 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
                 selected: state.selected ? summary(await locate(root, state.selected)) : null,
               });
             case "attach":
-              return jsonResult(await attachProject(state, params.selector!));
+              return orientationResult(await attachProject(state, params.selector!));
             case "refresh":
-              return jsonResult(await refreshProject(state));
+              return orientationResult(await refreshProject(state));
             case "detach":
               return jsonResult(detachProject(state));
             default: {
@@ -418,10 +427,10 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
               );
             }
             case "refresh":
-              return jsonResult(await refreshProject(state));
+              return orientationResult(await refreshProject(state));
             case "resume":
               if (!params.selector) throw new Error("selector required");
-              return jsonResult(await attachProject(state, params.selector));
+              return orientationResult(await attachProject(state, params.selector));
             case "leave":
               return jsonResult(detachProject(state));
             case "create": {
@@ -448,7 +457,7 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
         }
 
         case "context_project_recap":
-          return jsonResult(
+          return orientationResult(
             await mcpRecap(root, state.selected, state.session_id, state.transcript_path),
           );
 

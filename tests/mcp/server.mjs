@@ -443,6 +443,109 @@ try {
   assert.doesNotMatch(serialized, /SECRET_THINKING_MUST_NOT_APPEAR/);
   assert.doesNotMatch(serialized, /MORE_SECRET_THINKING/);
 
+  // Large orientations must be complete on the text surface, not only structuredContent.
+  const largeSession = "large-orientation";
+  const largeCall = (name, args = {}) => call(name, { ...args, _session_id: largeSession });
+  const largeCreated = await largeCall("context_project", {
+    action: "create",
+    title: "Large orientation",
+    outcome: "Keep late findings and source navigation available to text consumers",
+  });
+  const largeId = largeCreated.structuredContent.todo.id;
+  const lateFinding = "LATE_ORIENTATION_FINDING";
+  const largeCheckpoint = await largeCall("context_project_checkpoint", {
+    id: largeId,
+    revision: largeCreated.structuredContent.todo.revision,
+    key: "large-orientation-evidence",
+    changes: {
+      evidence: {
+        add: Array.from(
+          { length: 26 },
+          (_, i) => `Synthetic finding ${i}: ${"x".repeat(1850)}${i === 25 ? lateFinding : ""}`,
+        ),
+      },
+    },
+  });
+  assert.equal(largeCheckpoint.isError, undefined);
+  assert.ok(largeCheckpoint.content[0].text.length < 45000);
+  assert.doesNotMatch(largeCheckpoint.content[0].text, /LATE_ORIENTATION_FINDING/);
+  assert.match(
+    largeCheckpoint.structuredContent.todo.current_state.evidence.at(-1).text,
+    /LATE_ORIENTATION_FINDING/,
+  );
+  const requiredBody = "REQUIRED_ORIENTATION_BODY\nRead from the text-delivered target.\n";
+  const largeArtifact = await largeCall("context_project_artifact", {
+    action: "upsert",
+    id: largeId,
+    revision: largeCheckpoint.structuredContent.todo.revision,
+    title: "Required orientation source",
+    kind: "design",
+    description: "Source navigation must survive the large orientation",
+    lifecycle: "current",
+    required: true,
+    applies_to: [],
+    body: requiredBody,
+  });
+  assert.equal(largeArtifact.isError, undefined);
+  assert.ok(largeArtifact.content[0].text.length < 45000);
+  assert.doesNotMatch(largeArtifact.content[0].text, /LATE_ORIENTATION_FINDING/);
+  const largeVersion = largeArtifact.structuredContent.todo.revision;
+  const requiredId = largeArtifact.structuredContent.todo.artifacts[0].id;
+
+  function readCompleteOrientation(response) {
+    assert.equal(response.isError, undefined);
+    assert.ok(response.content[0].text.length > 45000);
+    const parsed = JSON.parse(response.content[0].text);
+    assert.deepEqual(parsed, response.structuredContent);
+    const orientation = parsed.brief ?? parsed;
+    assert.equal(orientation.selected, largeId);
+    assert.match(
+      orientation.project.context.current_state.evidence.at(-1).text,
+      /LATE_ORIENTATION_FINDING/,
+    );
+    assert.equal(
+      orientation.artifact_catalog.find((entry) => entry.artifact.id === requiredId).artifact
+        .required,
+      true,
+    );
+    assert.ok(
+      orientation.watch.some((entry) => entry.id === largeId && entry.revision === largeVersion),
+    );
+    return orientation;
+  }
+
+  const largeAttached = readCompleteOrientation(
+    await largeCall("context", { action: "attach", selector: largeId }),
+  );
+  readCompleteOrientation(await largeCall("context", { action: "refresh" }));
+  readCompleteOrientation(
+    await largeCall("context_project", { action: "resume", selector: largeId }),
+  );
+  readCompleteOrientation(await largeCall("context_project", { action: "refresh" }));
+  const largeRecap = readCompleteOrientation(await largeCall("context_project_recap"));
+  assert.deepEqual(largeRecap.required_artifacts, []);
+  const { tool: requiredTool, ...requiredArgs } = largeAttached.required_artifacts[0].read;
+  const requiredRead = await largeCall(requiredTool, requiredArgs);
+  assert.equal(requiredRead.isError, undefined);
+  assert.equal(requiredRead.structuredContent.body, requiredBody);
+
+  // Ordinary inspection stays bounded while its full programmatic value remains available.
+  const largeGet = await largeCall("context_project", {
+    action: "get",
+    selector: largeId,
+    view: "active",
+  });
+  assert.equal(largeGet.isError, undefined);
+  assert.match(largeGet.content[0].text, /\[Display truncated;/);
+  assert.equal(
+    largeGet.content[0].text.slice(0, 45000),
+    JSON.stringify(largeGet.structuredContent, null, 2).slice(0, 45000),
+  );
+  assert.match(
+    largeGet.structuredContent.todo.current_state.evidence.at(-1).text,
+    /LATE_ORIENTATION_FINDING/,
+  );
+
   // 11. Cross-host isolation: generic MCP (CONTEXT_HOST=mcp) sharing session dir & cwd
   // must NOT inherit Antigravity's workspace pointer or change identity when pointers update.
   const genericEnv = {
@@ -484,6 +587,21 @@ try {
       arguments: { action: "status" },
     });
     assert.equal(genericStatus2.structuredContent.selected.id, projectB);
+
+    // The same completeness policy applies to generic MCP without changing its default session.
+    readCompleteOrientation(
+      await genericClient.callTool({
+        name: "context",
+        arguments: { action: "attach", selector: largeId, _session_id: "generic-large" },
+      }),
+    );
+    const genericLargeRecap = readCompleteOrientation(
+      await genericClient.callTool({
+        name: "context_project_recap",
+        arguments: { _session_id: "generic-large" },
+      }),
+    );
+    assert.deepEqual(genericLargeRecap.required_artifacts, []);
   } finally {
     await genericClient.close().catch(() => {});
   }
