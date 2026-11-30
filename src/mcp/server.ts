@@ -20,7 +20,17 @@ import { readArtifactLines, readArtifactPage, saveArtifact } from "../core/proje
 import { searchKnowledge } from "../core/projects/project-search.ts";
 import { readRecordPage } from "../core/projects/records.ts";
 import { tighten, type TighteningInput } from "../core/projects/tightening.ts";
-import { compact, resumeBundle, summary } from "../core/projects/session.ts";
+import {
+  compact,
+  resumeBundle,
+  summary,
+  type OrientationBundle,
+} from "../core/projects/session.ts";
+import {
+  literalBlock,
+  renderOrientationMarkdown,
+  renderRecapMarkdown,
+} from "../core/projects/brief.ts";
 import { guidanceFor, type GuidanceHost } from "../core/shared/guidance.ts";
 import { effects, dependencyView } from "../core/projects/dependencies.ts";
 import { validateContextInput, contextOperation } from "../core/discovery/discovery.ts";
@@ -55,14 +65,14 @@ import { mcpRecap, recapFormat } from "./recap.ts";
 const hostKind: GuidanceHost = process.env.CONTEXT_HOST === "antigravity" ? "antigravity" : "mcp";
 const processFallbackSessionId = `mcp-${randomUUID()}`;
 
-function formatJsonResult(data: unknown, display: unknown, mode: "bounded" | "complete") {
+function jsonResult(data: unknown, display: unknown = data) {
   const text = JSON.stringify(display, null, 2);
   return {
     content: [
       {
         type: "text" as const,
         text:
-          mode === "complete" || text.length <= 45000
+          text.length <= 45000
             ? text
             : `${text.slice(0, 45000)}\n[Display truncated; narrow the query or read in bounded pages.]`,
       },
@@ -74,13 +84,29 @@ function formatJsonResult(data: unknown, display: unknown, mode: "bounded" | "co
   };
 }
 
-function jsonResult(data: unknown, display: unknown = data) {
-  return formatJsonResult(data, display, "bounded");
+// Orientation has no narrowing or continuation input; keep its text recoverable in full.
+function orientationResult(data: unknown, text: string) {
+  return {
+    content: [{ type: "text" as const, text }],
+    structuredContent:
+      typeof data === "object" && data !== null && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : { result: data },
+  };
 }
 
-// Orientation has no narrowing or continuation input; keep its text recoverable in full.
-function orientationResult(data: unknown) {
-  return formatJsonResult(data, data, "complete");
+function envelopeResult(data: { brief: OrientationBundle; guidance: string }) {
+  const { brief, guidance, ...metadata } = data;
+  return orientationResult(
+    data,
+    [
+      "# Host guidance",
+      guidance,
+      "## Host metadata",
+      literalBlock(JSON.stringify(metadata, null, 2), "json"),
+      renderOrientationMarkdown(brief),
+    ].join("\n\n"),
+  );
 }
 
 function pageMcpResult<T extends object>(data: T, text: string) {
@@ -190,8 +216,8 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
     return loadSession(id);
   }
 
-  function estimateBriefTokens(bundle: unknown): number {
-    return Math.max(1, Math.ceil(JSON.stringify(bundle).length / 4));
+  function estimateBriefTokens(bundle: OrientationBundle): number {
+    return Math.max(1, Math.ceil(renderOrientationMarkdown(bundle).length / 4));
   }
 
   function buildSelectedMeta(
@@ -336,9 +362,9 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
                 selected: state.selected ? summary(await locate(root, state.selected)) : null,
               });
             case "attach":
-              return orientationResult(await attachProject(state, params.selector!));
+              return envelopeResult(await attachProject(state, params.selector!));
             case "refresh":
-              return orientationResult(await refreshProject(state));
+              return envelopeResult(await refreshProject(state));
             case "detach":
               return jsonResult(detachProject(state));
             default: {
@@ -427,10 +453,10 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
               );
             }
             case "refresh":
-              return orientationResult(await refreshProject(state));
+              return envelopeResult(await refreshProject(state));
             case "resume":
               if (!params.selector) throw new Error("selector required");
-              return orientationResult(await attachProject(state, params.selector));
+              return envelopeResult(await attachProject(state, params.selector));
             case "leave":
               return jsonResult(detachProject(state));
             case "create": {
@@ -456,10 +482,15 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
           }
         }
 
-        case "context_project_recap":
-          return orientationResult(
-            await mcpRecap(root, state.selected, state.session_id, state.transcript_path),
+        case "context_project_recap": {
+          const data = await mcpRecap(
+            root,
+            state.selected,
+            state.session_id,
+            state.transcript_path,
           );
+          return orientationResult(data, renderRecapMarkdown(data));
+        }
 
         case "context_project_search":
           return jsonResult(await searchKnowledge(root, params as any));

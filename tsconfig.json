@@ -14,7 +14,8 @@
   "include": [
     "src/core/**/*.ts",
     "src/mcp/**/*.ts",
-    "src/antigravity/**/*.ts"
+    "src/antigravity/**/*.ts",
+    "src/usage/**/*.ts"
   ],
   "exclude": [
     "node_modules"

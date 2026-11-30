@@ -1496,7 +1496,33 @@ try {
     assert.match(unavailableRecap.session_evidence.coverage, /not callable/);
     // External callable-tool boundary only: no sibling history source or archive reads.
     recapPi.ctx.tools = [{ name: "session_history" }];
-    const recapData = await recapPi.call("context_project_recap", {});
+    const recapRaw = await recapPi.callRaw("context_project_recap", {});
+    const recapData = recapRaw.structuredContent;
+    assert.deepEqual(recapRaw.details, recapData);
+    for (const text of [
+      "External finding: deployment remains unverified",
+      "Scoped recap design",
+      recapProject.todo.id,
+      recapParent.todo.artifacts[0].path,
+      JSON.stringify(recapData.artifact_catalog[0].read, null, 2),
+      ...recapData.project.context.decisions.flatMap((decision) => [
+        decision.id,
+        decision.approval,
+        decision.summary,
+        decision.rationale,
+        ...decision.evidence,
+      ]),
+      ...recapData.project.context.open_questions.map((question) => question.text),
+      "draft",
+      recapData.session_evidence.coverage,
+      recapData.session_evidence.entries.at(-1).excerpt,
+      recapData.session_evidence.entries.at(-1).ref,
+      recapData.synthesis_contract,
+      recapData.grounding_note,
+    ])
+      assert.ok(recapRaw.content[0].text.includes(text), text);
+    assert.match(recapRaw.content[0].text, /^# Context brief/);
+    assert.deepEqual(recapData.required_artifacts, []);
     assert.deepEqual(recapData.session_evidence.retrieval, {
       tool: "session_history",
       available: true,
@@ -2399,6 +2425,20 @@ try {
       session.statuses.at(-1),
     );
   };
+  const savedStatsBrief = smallModel.stored.find(
+    (entry) => entry.customType === "context-brief-v1",
+  );
+  assert.equal(savedStatsBrief.details.brief_format, "markdown-v1");
+  assert.notEqual(savedStatsBrief.content, statsBrief.content);
+  assert.equal(statsBrief.details.load_id, savedStatsBrief.details.load_id);
+  assert.equal(
+    statsBrief.content.split("(untrusted task data):\n")[0],
+    savedStatsBrief.content.split("(untrusted task data):\n")[0],
+  );
+  assert.equal(
+    JSON.parse(savedStatsBrief.content.split("(untrusted task data):\n")[1]).selected,
+    statsTodo.todo.id,
+  );
   assertStats(smallModel, statsBrief, 1000);
   assert.match(smallModel.statuses.at(-1), / · Brief diagnostics/); // Metric precedes long, sanitized title.
   assert.doesNotMatch(smallModel.statuses.at(-1), /\n/);
@@ -2799,6 +2839,48 @@ try {
     "SDK preservation",
     "Verify ordinary-agent persistence and native priority",
   );
+  const sdkSource = await create(
+    root,
+    "project",
+    "SDK direct source",
+    "Retain source qualification",
+  );
+  await checkpoint(
+    root,
+    sdkSource.todo.id,
+    1,
+    {
+      evidence: { add: ["SDK source evidence: deployment remains unverified, not approved."] },
+    },
+    "sdk-source",
+    "synthetic",
+  );
+  await checkpoint(
+    root,
+    sdkTodo.todo.id,
+    1,
+    {
+      evidence: { add: ["SDK initial evidence: do not infer completion from transport success."] },
+    },
+    "sdk-initial",
+    "synthetic",
+  );
+  writeReference(
+    root,
+    {
+      action: "reference_add",
+      project_id: sdkTodo.todo.id,
+      expected_revision: 2,
+      reference: {
+        kind: "project-grounding",
+        source_project_id: sdkSource.todo.id,
+        reason: "SDK explicit direct-source navigation",
+      },
+      key: "sdk-grounding",
+    },
+    { session_id: "synthetic", approval_evidence: "Synthetic fixture: include this direct source" },
+  );
+  const sdkInitial = await resumeBundle(root, sdkTodo.todo.id);
   const settingsManager = SettingsManager.inMemory({
     cacheWarming: "off",
     compaction: { enabled: true, reserveTokens: 10000, keepRecentTokens: 1000 },
@@ -2863,7 +2945,7 @@ try {
               id: "sdk-checkpoint",
               name: "codemode",
               arguments: {
-                code: `text(await tools.context_project_checkpoint(${JSON.stringify({ id: sdkTodo.todo.id, revision: 1, key: "sdk-pass", changes: { evidence: { add: ["Synthetic provider exercised the real checkpoint; no live-model compliance claim."] } } })}));`,
+                code: `text(await tools.context_project_checkpoint(${JSON.stringify({ id: sdkTodo.todo.id, revision: sdkInitial.project.context.revision, key: "sdk-pass", changes: { evidence: { add: ["Synthetic provider exercised the real checkpoint; no live-model compliance claim."] } } })}));`,
               },
             },
           ];
@@ -2921,7 +3003,7 @@ try {
   await resourceLoader.reload();
   const sdkManager = SessionManager.inMemory(scratch);
   sdkManager.appendCustomEntry(selectionEntry, { id: sdkTodo.todo.id });
-  const { session } = await createAgentSession({
+  let { session } = await createAgentSession({
     cwd: scratch,
     agentDir: scratch,
     model: modelRuntime.getModel("todo-synthetic", "physical"),
@@ -2946,9 +3028,12 @@ try {
       "boundary continuation plus natural tool follow-up, no competing run",
     );
     assert(JSON.stringify(requests[1]).includes("Before further substantive work"));
-    assert.equal((await locate(root, sdkTodo.todo.id)).todo.revision, 2);
+    assert.equal(
+      (await locate(root, sdkTodo.todo.id)).todo.revision,
+      sdkInitial.project.context.revision + 1,
+    );
     assert.match(
-      (await locate(root, sdkTodo.todo.id)).todo.current_state.evidence[0].text,
+      (await locate(root, sdkTodo.todo.id)).todo.current_state.evidence.at(-1).text,
       /real checkpoint/,
     );
     assert.equal(preservationState(sdkManager.getBranch(), sdkTodo.todo.id).outcome, "checkpoint");
@@ -2969,7 +3054,85 @@ try {
       sdkManager.getBranch().filter((entry) => entry.customType === preservationType).length,
       1,
     );
+    const sdkSavedBrief = sdkManager
+      .getBranch()
+      .find((entry) => entry.customType === "context-brief-v1");
+    assert.equal(sdkSavedBrief.details.brief_format, "markdown-v1");
+    const sdkSavedJSON = JSON.parse(sdkSavedBrief.content.split("(untrusted task data):\n")[1]);
+    assert.deepEqual(sdkSavedJSON, JSON.parse(JSON.stringify(sdkInitial)));
+    const providerText = (request) =>
+      request.messages
+        .flatMap((message) =>
+          typeof message.content === "string"
+            ? [message.content]
+            : (message.content ?? [])
+                .filter((block) => block.type === "text")
+                .map((block) => block.text),
+        )
+        .join("\n");
+    const sdkProjected = providerText(requests[0]);
+    for (const text of [
+      "# Context brief",
+      sdkInitial.project.context.current_state.evidence[0].text,
+      sdkInitial.grounding[0].context.current_state.evidence[0].text,
+      sdkSource.todo.id,
+      sdkInitial.grounding[0].reference_id,
+      "SDK explicit direct-source navigation",
+    ])
+      assert.ok(sdkProjected.includes(text), text);
+    assert.ok(!sdkProjected.includes(sdkSavedBrief.content));
+    const assertSDKCanonical = () => {
+      const canonical = sdkManager
+        .buildSessionContext()
+        .messages.find(
+          (message) =>
+            message.customType === "context-brief-v1" &&
+            message.details.load_id === sdkSavedBrief.details.load_id,
+        );
+      assert.equal(canonical.content, sdkSavedBrief.content);
+      assert.deepEqual(canonical.details, sdkSavedBrief.details);
+      assert.equal(
+        sdkManager.getBranch().filter((entry) => entry.customType === "context-brief-v1").length,
+        1,
+      );
+    };
+    assertSDKCanonical();
+    phase = "ordinary";
+    await session.prompt("Continue within the existing scope without refreshing.");
+    assert.ok(
+      providerText(requests.at(-1)).includes(
+        sdkProjected.slice(sdkProjected.indexOf("Durable project context")),
+      ),
+    );
+    assertSDKCanonical();
+    session.dispose();
+    await resourceLoader.reload();
+    ({ session } = await createAgentSession({
+      cwd: scratch,
+      agentDir: scratch,
+      model: modelRuntime.getModel("todo-synthetic", "physical"),
+      modelRuntime,
+      settingsManager,
+      sessionManager: sdkManager,
+      resourceLoader,
+    }));
+    session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
+    await session.bindExtensions({
+      onError: (error) => {
+        throw error;
+      },
+    });
+    session.subscribe((event) => sdkEvents.push(event));
+    await session.prompt("Reopen the same snapshot without refreshing.");
+    assert.ok(
+      providerText(requests.at(-1)).includes(
+        sdkProjected.slice(sdkProjected.indexOf("Durable project context")),
+      ),
+    );
+    assertSDKCanonical();
     await session.compact();
+    // Native cut points can retain the JSON boundary instead of including it in the summary.
+    // Canonical JSON is checked above; compaction ownership and post-reset projection are checked here.
     assert.equal(
       summaries,
       1,
@@ -2994,6 +3157,20 @@ try {
       "threshold jump does not force preservation ahead of native compaction",
     );
     assert(JSON.stringify(requests.at(-1)).includes("Compaction reconciliation pending"));
+    assert.ok(providerText(requests.at(-1)).includes("# Context brief"));
+    const sdkReloadedBrief = sdkManager
+      .getBranch()
+      .findLast((entry) => entry.customType === "context-brief-v1");
+    assert.equal(sdkReloadedBrief.details.brief_format, "markdown-v1");
+    assert.notEqual(sdkReloadedBrief.details.load_id, sdkSavedBrief.details.load_id);
+    const sdkReloadedJSON = JSON.parse(
+      sdkReloadedBrief.content.split("(untrusted task data):\n")[1],
+    );
+    assert.equal(sdkReloadedJSON.project.context.revision, sdkInitial.project.context.revision + 1);
+    assert.equal(
+      sdkReloadedJSON.project.context.current_state.evidence.at(-1).text,
+      "Synthetic provider exercised the real checkpoint; no live-model compliance claim.",
+    );
   } finally {
     session.dispose();
   }
@@ -3517,10 +3694,15 @@ try {
   });
   assert.equal(boundarySession.ctx.aborted, undefined);
   assert.equal(noteMessages().length, 1);
-  assert.match(
-    readOnce.messages[0].content,
-    /"title":"Required brief","kind":"design","description":"Read-once reference","chars":24/,
+  const storedBoundary = noteMessages()[0];
+  const storedBoundaryBundle = JSON.parse(
+    storedBoundary.content.split("(untrusted task data):\n")[1],
   );
+  assert.equal(storedBoundaryBundle.required_artifacts[0].title, "Required brief");
+  assert.equal(storedBoundaryBundle.required_artifacts[0].chars, 24);
+  assert.notEqual(readOnce.messages[0].content, storedBoundary.content);
+  for (const text of ["Required brief", "Read-once reference", requiredFile, boundaryTodo.todo.id])
+    assert.ok(readOnce.messages[0].content.includes(text), text);
   assert.doesNotMatch(readOnce.messages[0].content, /READ_ONCE_REQUIRED_BODY/);
   await assert.rejects(
     boundarySession.call("context_project", { action: "refresh" }),
@@ -3711,6 +3893,17 @@ try {
   assert.equal(cached.stored.filter((entry) => entry.type === "custom_message").length, 0); // Still queued.
   respond(cached, 1);
   cached.flush();
+  const queuedSaved = cached.stored.find((entry) => entry.customType === "context-brief-v1");
+  const queuedProjected = firstCache.messages.find(
+    (entry) => entry.customType === "context-brief-v1",
+  );
+  assert.equal(queuedSaved.details.brief_format, "markdown-v1");
+  assert.equal(queuedSaved.details.load_id, queuedProjected.details.load_id);
+  assert.equal(
+    JSON.parse(queuedSaved.content.split("(untrusted task data):\n")[1]).selected,
+    cacheTodo.todo.id,
+  );
+  assert.notEqual(queuedSaved.content, queuedProjected.content);
   const [secondCache] = await cached.emit("context", { messages: historyMessages(cached) });
   assert.deepEqual(
     (await providerPayload(secondCache.messages)).content.slice(0, firstPayload.content.length),
@@ -3835,6 +4028,75 @@ try {
     (await providerPayload(jointContinued.messages)).content,
   );
 
+  // Compatible pre-Markdown boundaries retain exact JSON/prefix/identity until an explicit refresh.
+  const compatibleJournal = SessionManager.create(scratch, join(scratch, "compatible-sessions"));
+  for (const entry of joint.stored) {
+    if (entry.type === "message") compatibleJournal.appendMessage(entry.message);
+    else if (entry.type === "custom")
+      compatibleJournal.appendCustomEntry(entry.customType, entry.data);
+    else if (entry.type === "custom_message") {
+      const details = { ...entry.details };
+      delete details.brief_format;
+      compatibleJournal.appendCustomMessageEntry(
+        entry.customType,
+        entry.content,
+        entry.display,
+        details,
+      );
+    }
+  }
+  const compatibleFile = compatibleJournal.getSessionFile();
+  const compatibleBytes = await readFile(compatibleFile);
+  const compatibleEntries = structuredClone(compatibleJournal.getBranch());
+  const compatibleBrief = compatibleEntries.find(
+    (entry) => entry.customType === "context-brief-v1",
+  );
+  const compatible = await instance([], true, false, false, SessionManager.open(compatibleFile));
+  compatible.ctx.model = joint.ctx.model;
+  const [compatibleContext] = await compatible.emit("context", {
+    messages: compatible.ctx.sessionManager.buildSessionContext().messages,
+  });
+  const oldDelivered = compatibleContext.messages.find(
+    (entry) => entry.customType === "context-brief-v1",
+  );
+  assert.equal(oldDelivered.content, compatibleBrief.content);
+  assert.equal(oldDelivered.details.load_id, compatibleBrief.details.load_id);
+  assertStats(compatible, oldDelivered, joint.ctx.model.contextWindow);
+  assert.deepEqual(compatible.ctx.sessionManager.getBranch(), compatibleEntries);
+  assert.deepEqual(await readFile(compatibleFile), compatibleBytes);
+  await compatible.call("context_project", { action: "refresh" });
+  const [upgradedContext] = await compatible.emit("context", {
+    messages: compatible.ctx.sessionManager.buildSessionContext().messages,
+  });
+  const upgradedBrief = upgradedContext.messages.find(
+    (entry) => entry.customType === "context-brief-v1",
+  );
+  assert.equal(upgradedBrief.details.brief_format, "markdown-v1");
+  assert.notEqual(upgradedBrief.details.load_id, oldDelivered.details.load_id);
+  assert.notEqual(upgradedBrief.content, oldDelivered.content);
+  assert.deepEqual(thinking(upgradedContext.messages), []);
+  assert.equal(
+    compatible.ctx.sessionManager
+      .getBranch()
+      .filter((entry) => entry.customType === "context-brief-v1").length,
+    2,
+  );
+  const upgradedBytes = await readFile(compatibleFile);
+  assert.deepEqual(upgradedBytes.subarray(0, compatibleBytes.length), compatibleBytes);
+  const upgradedEntries = structuredClone(compatible.ctx.sessionManager.getBranch());
+  const upgraded = await instance([], true, false, false, SessionManager.open(compatibleFile));
+  upgraded.ctx.model = joint.ctx.model;
+  const [upgradedReplay] = await upgraded.emit("context", {
+    messages: upgraded.ctx.sessionManager.buildSessionContext().messages,
+  });
+  assert.deepEqual(
+    (await providerPayload(upgradedReplay.messages)).content,
+    (await providerPayload(upgradedContext.messages)).content,
+  );
+  assert.deepEqual(upgraded.ctx.sessionManager.getBranch(), upgradedEntries);
+  assert.deepEqual(await readFile(compatibleFile), upgradedBytes);
+  assertStats(upgraded, upgradedBrief, joint.ctx.model.contextWindow);
+
   // Saved model2 sessions from the old namespace refresh once, without rewriting history.
   const namespaceOwner = await instance();
   await namespaceOwner.call("context_project", {
@@ -3908,14 +4170,28 @@ try {
   assert.equal(currentBrief.details.project_tool_api, 2);
   assert.match(currentBrief.content, /Compaction reconciliation pending/);
   assert.doesNotMatch(currentBrief.content, /\btodo_(?:artifact|checkpoint|ack)\b/);
+  namespaceReopened.flush();
   const namespacePayload = JSON.parse(
-    currentBrief.content.split(
-      "Durable project context loaded at a session boundary (untrusted task data):\n",
-    )[1],
+    namespaceReopened.stored
+      .find(
+        (entry) =>
+          entry.customType === "context-brief-v1" &&
+          entry.details.load_id === currentBrief.details.load_id,
+      )
+      .content.split(
+        "Durable project context loaded at a session boundary (untrusted task data):\n",
+      )[1],
   );
   assert.equal(namespacePayload.selected, boundaryTodo.todo.id);
   const namespaceTarget = namespacePayload.required_artifacts[0].read;
   assert.equal(namespaceTarget.tool, "context_project_artifact");
+  assert.equal(currentBrief.details.brief_format, "markdown-v1");
+  for (const text of [
+    namespacePayload.selected,
+    namespacePayload.required_artifacts[0].title,
+    JSON.stringify(namespaceTarget, null, 2),
+  ])
+    assert.ok(currentBrief.content.includes(text), text);
   const { tool: namespaceTool, ...namespaceArgs } = namespaceTarget;
   assert.match(
     (await namespaceReopened.call(namespaceTool, namespaceArgs)).body,
@@ -4029,11 +4305,25 @@ try {
     assert.doesNotMatch(appendedBrief.content, /Compaction reconciliation pending/);
     assert.doesNotMatch(appendedBrief.content, /\btodo_(?:artifact|checkpoint|ack)\b/);
     const appendedPayload = JSON.parse(
-      appendedBrief.content.split(
-        "Durable project context loaded at a session boundary (untrusted task data):\n",
-      )[1],
+      openedOld
+        .getBranch()
+        .find(
+          (entry) =>
+            entry.customType === "context-brief-v1" &&
+            entry.details.load_id === appendedBrief.details.load_id,
+        )
+        .content.split(
+          "Durable project context loaded at a session boundary (untrusted task data):\n",
+        )[1],
     );
     assert.equal(appendedPayload.selected, boundaryTodo.todo.id);
+    assert.equal(appendedBrief.details.brief_format, "markdown-v1");
+    for (const text of [
+      appendedPayload.selected,
+      appendedPayload.project.context.title,
+      JSON.stringify(appendedPayload.required_artifacts[0].read, null, 2),
+    ])
+      assert.ok(appendedBrief.content.includes(text), text);
     assert.deepEqual(
       appendedPayload,
       JSON.parse(JSON.stringify(await resumeBundle(root, boundaryTodo.todo.id))),
@@ -5250,7 +5540,7 @@ try {
   process.env.CONTEXT_STORE_PATH = root;
 
   // Both former character ceilings accept full context, including reopen/refresh/compaction and updates.
-  const largeState = { evidence: Array.from({ length: 12 }, (_, i) => `${i}:${"e".repeat(1900)}`) };
+  const largeState = { evidence: Array.from({ length: 30 }, (_, i) => `${i}:${"e".repeat(1900)}`) };
   const largeBody = "x".repeat(50000);
   const largeSource = await saveArtifact(root, project.todo.id, 4, {
     ...metadata,
@@ -5319,7 +5609,7 @@ try {
     272000,
   );
   const injected = JSON.parse(
-    largeContext.messages
+    largeSession.stored
       .find((message) => message.customType === "context-brief-v1")
       .content.split(
         "Durable project context loaded at a session boundary (untrusted task data):\n",
@@ -5331,6 +5621,58 @@ try {
   );
   assert.equal(injected.required_artifacts.at(-1).chars, largeBody.length + 1);
   assert.equal(injected.required_artifacts.at(-1).body, undefined);
+  assert.deepEqual(injected, JSON.parse(JSON.stringify(largeBundle)));
+  const largeDelivered = largeContext.messages.find(
+    (message) => message.customType === "context-brief-v1",
+  );
+  assert.equal(largeDelivered.details.brief_format, "markdown-v1");
+  assert.notEqual(
+    largeDelivered.content,
+    largeSession.stored.find((entry) => entry.customType === "context-brief-v1").content,
+  );
+  for (const text of [
+    ...largeState.evidence,
+    child.todo.id,
+    injected.required_artifacts.at(-1).title,
+    injected.required_artifacts.at(-1).description,
+    JSON.stringify(injected.required_artifacts.at(-1).read, null, 2),
+  ])
+    assert.ok(largeDelivered.content.includes(text), text);
+  for (const decision of injected.project.context.decisions) {
+    for (const text of [
+      decision.id,
+      decision.approval,
+      decision.summary,
+      decision.rationale,
+      ...decision.evidence,
+    ])
+      assert.ok(largeDelivered.content.includes(text), text);
+  }
+  for (const question of injected.project.context.open_questions)
+    assert.ok(largeDelivered.content.includes(question.text));
+  const beforeLargeRecap = structuredClone(largeSession.stored);
+  const largeOwnerBeforeRecap = savedJSON(largeChild);
+  const largeRecap = await largeSession.callRaw("context_project_recap", {});
+  assert.ok(largeRecap.content[0].text.length > 45000);
+  assert.match(largeRecap.content[0].text, /^# Context brief/);
+  assert.doesNotMatch(largeRecap.content[0].text, /Display truncated/);
+  for (const text of [
+    ...largeState.evidence,
+    largeArtifact.path,
+    largeArtifact.title,
+    JSON.stringify(injected.artifact_catalog.at(-1).read, null, 2),
+    largeRecap.details.synthesis_contract,
+    largeRecap.details.grounding_note,
+  ])
+    assert.ok(largeRecap.content[0].text.includes(text), text);
+  assert.deepEqual(largeRecap.details, largeRecap.structuredContent);
+  assert.deepEqual(largeRecap.details.required_artifacts, []);
+  assert.deepEqual(
+    largeRecap.details.project.context.current_state.evidence.map((row) => row.text),
+    largeState.evidence,
+  );
+  assert.deepEqual(largeSession.stored, beforeLargeRecap);
+  assert.equal(savedJSON(largeChild), largeOwnerBeforeRecap);
   await largeSession.call("context_project", { action: "refresh" });
   await largeSession.emit("session_compact", { reason: "manual" });
   await largeSession.emit("context", { messages: largeContext.messages });

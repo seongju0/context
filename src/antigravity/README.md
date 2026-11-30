@@ -65,8 +65,14 @@ src/antigravity/
 │       ├── sidecar.json           # Desktop 2.0 Auxiliary Pane web UI sidecar manifest
 │       └── server.ts              # Localhost-only HTTP server serving live attached-project status
 ├── rules/AGENTS.md                # Concise Context memory contract for Antigravity
-└── skills/                        # Workflow skills: context-recap, context-checkpoint, context-tighten
+└── skills/                        # Workflow skills, including portable context-usage-analyze
 ```
+
+## Read-only usage analysis
+
+The plugin's `skills/` directory also contains [context-usage-analyze](skills/context-usage-analyze/SKILL.md), a portable workflow shared with Pi. Its [standalone Node CLI](../usage/README.md) reads explicitly authorized existing source snapshots; it adds no MCP tool, hook, recording or persistent index. AGY discovery takes separate registry and transcript roots and honors the exact saved `transcript_path`, including compact exports, without probing a sibling full transcript. Current bindings, original operation evidence and host-truncation gaps remain distinct.
+
+The intact plugin checkout supplies the helper at `../../../usage/cli.ts` relative to the **physical** skill directory. Plugin skill discovery is not proof of automatic model activation; loading the skill neither starts an analysis nor grants broader transcript/content access. Existing host/plugin reload is a separate user-controlled operation.
 
 ## Hook Lifecycle & Request Flow
 

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { orientationBundle } from "../core/projects/session.ts";
+import type { RecapMarkdownInput } from "../core/projects/brief.ts";
 import { recapFormat } from "../core/shared/guidance.ts";
 
 export { recapFormat };
@@ -190,7 +191,7 @@ export async function mcpRecap(
   selected: string | null | undefined,
   sessionId: string,
   transcriptPath?: string,
-) {
+): Promise<RecapMarkdownInput> {
   if (!selected) {
     return {
       attached: false,

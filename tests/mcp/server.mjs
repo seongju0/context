@@ -438,6 +438,14 @@ try {
   assert.equal(excerpts[2].kind, "tool_result");
   assert.equal(excerpts[3].kind, "assistant");
   assert.equal(excerpts[3].excerpt, "Verified Antigravity parallel session isolation.");
+  assert.match(recapA.content[0].text, /## Session evidence/);
+  for (const entry of excerpts) {
+    assert.ok(recapA.content[0].text.includes(entry.excerpt));
+    assert.ok(recapA.content[0].text.includes(`"index": ${entry.index}`));
+  }
+  assert.ok(recapA.content[0].text.includes(recapA.structuredContent.session_evidence.coverage));
+  assert.ok(recapA.content[0].text.includes(recapA.structuredContent.synthesis_contract));
+  assert.ok(recapA.content[0].text.includes(recapA.structuredContent.grounding_note));
   const serialized = JSON.stringify(excerpts);
   assert.doesNotMatch(serialized, /SECRET_SYSTEM_REMINDER_MUST_NOT_APPEAR/);
   assert.doesNotMatch(serialized, /SECRET_THINKING_MUST_NOT_APPEAR/);
@@ -452,12 +460,58 @@ try {
     outcome: "Keep late findings and source navigation available to text consumers",
   });
   const largeId = largeCreated.structuredContent.todo.id;
+  const priorDecision = await largeCall("context_project_checkpoint", {
+    id: largeId,
+    revision: largeCreated.structuredContent.todo.revision,
+    key: "prior-orientation-decision",
+    changes: {
+      decisions: [
+        {
+          summary: "Earlier draft",
+          rationale: "Historical alternative",
+          approval: "draft",
+          evidence: [],
+        },
+      ],
+    },
+  });
+  assert.equal(priorDecision.isError, undefined);
+  const supersededId = priorDecision.structuredContent.todo.decisions[0].id;
   const lateFinding = "LATE_ORIENTATION_FINDING";
   const largeCheckpoint = await largeCall("context_project_checkpoint", {
     id: largeId,
-    revision: largeCreated.structuredContent.todo.revision,
+    revision: priorDecision.structuredContent.todo.revision,
     key: "large-orientation-evidence",
     changes: {
+      approval_evidence: "Synthetic current request approves this scoped saved direction",
+      decisions: [
+        {
+          summary: "Approved direction, not execution permission",
+          rationale: "Retain the causal explanation",
+          approval: "approved",
+          evidence: ["Approval scope remains narrow"],
+          supersedes: supersededId,
+        },
+        {
+          summary: "Draft alternative remains uncertain",
+          rationale: "Not yet verified",
+          approval: "draft",
+          evidence: ["Do not infer approval"],
+        },
+      ],
+      questions: [{ text: "Which remaining uncertainty needs evidence?" }],
+      references: ["https://example.test/orientation-reference"],
+      external_links: {
+        add: [
+          {
+            url: "https://example.test/orientation-tracking",
+            label: "Qualified tracking snapshot",
+            kind: "tracking",
+            coverage: "partial",
+            observation: { observed_at: "2025-01-01T05:30:00.123+05:30" },
+          },
+        ],
+      },
       evidence: {
         add: Array.from(
           { length: 26 },
@@ -489,15 +543,83 @@ try {
   assert.equal(largeArtifact.isError, undefined);
   assert.ok(largeArtifact.content[0].text.length < 45000);
   assert.doesNotMatch(largeArtifact.content[0].text, /LATE_ORIENTATION_FINDING/);
-  const largeVersion = largeArtifact.structuredContent.todo.revision;
+  const directReference = await largeCall("context_link", {
+    action: "reference_add",
+    project_id: largeId,
+    expected_revision: largeArtifact.structuredContent.todo.revision,
+    reference: {
+      kind: "project-grounding",
+      source_project_id: frozen.projects[0].id,
+      reason: "Read the explicitly qualified source, not its neighbors",
+    },
+    key: "large-direct-grounding",
+    approval_evidence: "Synthetic current request authorizes this direct context reference",
+  });
+  assert.equal(directReference.isError, undefined);
+  const largeVersion = (
+    await largeCall("context_project", {
+      action: "get",
+      selector: largeId,
+      view: "active",
+    })
+  ).structuredContent.todo.revision;
   const requiredId = largeArtifact.structuredContent.todo.artifacts[0].id;
 
   function readCompleteOrientation(response) {
     assert.equal(response.isError, undefined);
     assert.ok(response.content[0].text.length > 45000);
-    const parsed = JSON.parse(response.content[0].text);
-    assert.deepEqual(parsed, response.structuredContent);
-    const orientation = parsed.brief ?? parsed;
+    const text = response.content[0].text;
+    const orientation = response.structuredContent.brief ?? response.structuredContent;
+    assert.match(text, /# Context brief/);
+    assert.doesNotMatch(text, /\[Display truncated;/);
+    for (const value of [
+      orientation.project.context.current_state.evidence[0].text,
+      orientation.project.context.current_state.evidence.at(-1).text,
+      largeId,
+      requiredId,
+      supersededId,
+      frozen.projects[0].id,
+      "Approved direction, not execution permission",
+      "Retain the causal explanation",
+      "Approval scope remains narrow",
+      "Draft alternative remains uncertain",
+      "Not yet verified",
+      "Do not infer approval",
+      "Which remaining uncertainty needs evidence?",
+      '"approval": "draft"',
+      '"approval": "approved"',
+      '"supersedes":',
+      "https://example.test/orientation-reference",
+      "Qualified tracking snapshot",
+      '"coverage": "partial"',
+      "2025-01-01T05:30:00.123+05:30",
+      "Read the explicitly qualified source, not its neighbors",
+      "Exact historical evidence",
+      '"context_refs":',
+      '"watch":',
+      '"next_cursor":',
+      "Required orientation source",
+      "Source navigation must survive the large orientation",
+      '"required": true',
+      '"applies_to": []',
+      '"lifecycle": "current"',
+    ])
+      assert.ok(text.includes(value), `Missing orientation text value: ${value}`);
+    assert.ok(text.indexOf("## Required reading") < text.indexOf("## Document catalog"));
+    for (const entry of orientation.artifact_catalog) {
+      assert.ok(text.includes(JSON.stringify(entry.read, null, 2)));
+      assert.ok(text.includes(entry.artifact.path));
+    }
+    if (response.structuredContent.brief) {
+      assert.ok(text.includes(response.structuredContent.guidance));
+    } else {
+      assert.match(text, /## Session evidence/);
+      assert.ok(text.includes(orientation.synthesis_contract));
+      assert.ok(text.includes(orientation.grounding_note));
+      assert.ok(text.includes(orientation.session_evidence.coverage));
+      for (const entry of orientation.session_evidence.entries)
+        assert.ok(text.includes(entry.excerpt));
+    }
     assert.equal(orientation.selected, largeId);
     assert.match(
       orientation.project.context.current_state.evidence.at(-1).text,
@@ -514,17 +636,44 @@ try {
     return orientation;
   }
 
-  const largeAttached = readCompleteOrientation(
-    await largeCall("context", { action: "attach", selector: largeId }),
+  const largeAttachResponse = await largeCall("context", { action: "attach", selector: largeId });
+  const largeAttached = readCompleteOrientation(largeAttachResponse);
+  const { loadSession } = await import("../../src/mcp/session-store.ts");
+  const deliveredBody = largeAttachResponse.content[0].text.slice(
+    largeAttachResponse.content[0].text.indexOf("# Context brief"),
   );
+  const loadedEstimate = Math.max(1, Math.ceil(deliveredBody.length / 4));
+  assert.notEqual(
+    loadedEstimate,
+    Math.ceil(largeAttachResponse.content[0].text.length / 4),
+    "host guidance and envelope are outside the body estimate",
+  );
+  assert.equal(loadSession(largeSession).selected_meta.brief_tokens, loadedEstimate);
   readCompleteOrientation(await largeCall("context", { action: "refresh" }));
+  assert.equal(loadSession(largeSession).selected_meta.brief_tokens, loadedEstimate);
   readCompleteOrientation(
     await largeCall("context_project", { action: "resume", selector: largeId }),
   );
   readCompleteOrientation(await largeCall("context_project", { action: "refresh" }));
+  const beforeRecapSession = loadSession(largeSession);
   const largeRecap = readCompleteOrientation(await largeCall("context_project_recap"));
   assert.deepEqual(largeRecap.required_artifacts, []);
-  const { tool: requiredTool, ...requiredArgs } = largeAttached.required_artifacts[0].read;
+  assert.deepEqual(
+    loadSession(largeSession),
+    beforeRecapSession,
+    "recap must not refresh or observe",
+  );
+  // Read one known target from the actual text surface, not a structured-only navigation path.
+  const expectedRead = largeAttached.required_artifacts[0].read;
+  const exactReadJson = JSON.stringify(expectedRead, null, 2);
+  assert.ok(largeAttachResponse.content[0].text.includes(exactReadJson));
+  const targetBlock = largeAttachResponse.content[0].text.match(
+    /Exact pinned read target\n\n```json\n(\{[\s\S]*?\})\n```/,
+  );
+  assert.ok(targetBlock, "required read object must be independently usable from text");
+  const textRead = JSON.parse(targetBlock[1]);
+  assert.deepEqual(textRead, expectedRead);
+  const { tool: requiredTool, ...requiredArgs } = textRead;
   const requiredRead = await largeCall(requiredTool, requiredArgs);
   assert.equal(requiredRead.isError, undefined);
   assert.equal(requiredRead.structuredContent.body, requiredBody);
@@ -544,6 +693,11 @@ try {
   assert.match(
     largeGet.structuredContent.todo.current_state.evidence.at(-1).text,
     /LATE_ORIENTATION_FINDING/,
+  );
+  assert.equal(
+    loadSession(largeSession).selected_meta.brief_tokens,
+    loadedEstimate,
+    "ordinary observation retains the loaded brief estimate",
   );
 
   // 11. Cross-host isolation: generic MCP (CONTEXT_HOST=mcp) sharing session dir & cwd
@@ -574,6 +728,8 @@ try {
       arguments: {},
     });
     assert.equal(genericRecap.structuredContent.attached, false);
+    assert.ok(genericRecap.content[0].text.includes(genericRecap.structuredContent.message));
+    assert.match(genericRecap.content[0].text, /"attached": false/);
     // Attach a distinct project inside the generic MCP process, then update Antigravity workspace pointer;
     // generic MCP must retain its own attachment rather than following Antigravity's pointer.
     const genericAttached = await genericClient.callTool({
@@ -581,6 +737,8 @@ try {
       arguments: { action: "attach", selector: projectB },
     });
     assert.equal(genericAttached.structuredContent.selected, projectB);
+    assert.match(genericAttached.content[0].text, /# Context brief/);
+    assert.ok(genericAttached.content[0].text.includes(genericAttached.structuredContent.title));
     registerWorkspaceSession("conv-C", { cwd: scratch, transcriptPath: agyTranscript });
     const genericStatus2 = await genericClient.callTool({
       name: "context",

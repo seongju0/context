@@ -17,6 +17,7 @@ export type ContextNote = {
     anchor_version?: number;
     context_model?: number;
     project_tool_api?: number;
+    brief_format?: "markdown-v1";
     warning_key?: string;
     drift_key?: string;
   };

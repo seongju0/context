@@ -2,12 +2,17 @@ import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { normalize, historyRef } from "./journal.ts";
 import { orientationBundle } from "../core/projects/session.ts";
 import { recapFormat } from "../core/shared/guidance.ts";
+import type { RecapMarkdownInput } from "../core/projects/brief.ts";
 
 export { recapFormat };
 
 export const recapRequest = `Call context_project_recap for the attached project, then synthesize its evidence with relevant conversation into the shared status card. This is read-only: do not save, refresh, acknowledge, change progress or begin implementation. Retrieve missing evidence only as needed through existing read/search tools.\n\n${recapFormat}`;
 
-export async function recap(root: string, selected: string | undefined, ctx: ExtensionToolContext) {
+export async function recap(
+  root: string,
+  selected: string | undefined,
+  ctx: ExtensionToolContext,
+): Promise<RecapMarkdownInput> {
   if (!selected)
     return {
       attached: false,

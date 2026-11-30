@@ -51,7 +51,10 @@ function assembleOrientation(root: string, id: string, requiredBodies: boolean) 
       reference_id: string;
       source_owner_id: string;
       source_revision: number;
-      context: unknown;
+      context: Pick<
+        ReturnType<typeof compact>,
+        "title" | "outcome" | "current_state" | "decisions" | "open_questions" | "references"
+      >;
     }[] = [];
     const artifact_catalog: {
       reference_id: string;
@@ -152,4 +155,5 @@ export async function orientationBundle(root: string, id: string) {
 export async function resumeBundle(root: string, id: string) {
   return assembleOrientation(root, id, true);
 }
+export type OrientationBundle = Awaited<ReturnType<typeof resumeBundle>>;
 export { guidance, guidanceFor, type GuidanceHost } from "../shared/guidance.ts";

@@ -75,6 +75,10 @@ Choose the integration you need:
   See the [plugin guide](src/antigravity/README.md) for host configuration.
 - **Other MCP clients — configure this stdio command:** `node "$CONTEXT_ROOT/src/mcp/server.ts"`. See the [MCP guide](src/mcp/README.md#configuration) for session configuration.
 
+## Read-only usage analysis
+
+The optional [Context usage-analysis skill](src/antigravity/skills/context-usage-analyze/SKILL.md) discovers project-associated Pi/Antigravity sessions, analyzes explicitly selected native snapshots and pages selected evidence. Its [standalone Node CLI](src/usage/README.md) needs no MCP connection or new recording. Roots/files and content reads remain explicitly scoped; partial history, copied work and native usage are not universal efficiency or billing proof. This adds no advertised Context tools or persistent transcript index. See the host guides for skill discovery; loading/discovery is separate from running an analysis.
+
 ## Development
 
 ```sh

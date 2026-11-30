@@ -22,7 +22,7 @@ flowchart LR
   VAL --> SID["2. Extract & strip\n_session_id"]
   SID --> SES["3. Resolve SessionState\n(session-store.ts)"]
   SES --> CORE["4. Execute src/core/\n(SQLite transaction)"]
-  CORE --> OUT["5. Observe / Save Session\n→ bounded JSON / complete orientation / page receipt"]
+  CORE --> OUT["5. Observe / Save Session\n→ bounded JSON / complete Markdown orientation / page receipt"]
 ```
 
 - **Approval authority:** Unlike Pi's interactive `ctx.ui.confirm()`, MCP mutations requiring sign-off (`context_knowledge`, `context_link`, direction-changing `context_project_checkpoint`) require explicit current-conversation `approval_evidence`.
@@ -30,9 +30,13 @@ flowchart LR
 
 ## Response Policy
 
-- **Complete orientation:** `context` attach/refresh, `context_project` resume/refresh, and `context_project_recap` return complete, pretty-printed JSON text matching their `structuredContent`. Context does not slice these responses mid-document. Pretty printing preserves line-based navigation when a client saves large output to a file.
+- **Complete orientation:** `context` attach/refresh, `context_project` resume/refresh, and `context_project_recap` return complete, sectioned Markdown text with full explanations, source attribution and pinned read targets. Their full canonical JSON values remain in `structuredContent`; text is intentionally no longer JSON-parseable or text-equal to that object. Context does not slice these responses mid-document. Shared rendering lives in `core/projects/brief.ts`; this adapter owns the host guidance/envelope, and `recap.ts` owns bounded transcript collection. Recap supplies no resume-only required descriptors and does not refresh or acknowledge the loaded brief.
 - **Other results:** Ordinary JSON displays retain the 45,000-character text limit and truncation notice. Successful mutations use compact text receipts while retaining their full structured results. Record/artifact readers continue returning the same bounded page in text and structured content.
 - **Client boundary:** MCP clients own output limits, offloading and model context budgets. Complete server text does not guarantee that a client exposes every field to its model or that the model has read it.
+
+### Loaded-brief estimate
+
+Normal attach/refresh stores `selected_meta.brief_tokens` as a character-based estimate of the shared Markdown brief body (`ceil(chars / 4)`, minimum 1). It excludes host guidance/envelope, recap evidence and later conversation/tool output; it is not provider billing or Pi's SDK token estimator. Observation and recap retain the loaded estimate rather than recomputing current saved context. Existing session estimates are not migrated on installation. Client offloading can further change what reaches the model.
 
 ## Session Isolation Matrix
 

@@ -28,6 +28,7 @@
     "test:core": "node tests/run.mjs --core",
     "test:mcp": "node tests/run.mjs --mcp",
     "test:pi": "node tests/run.mjs --pi",
+    "test:usage": "node tests/run.mjs --usage",
     "lint": "oxlint src tests",
     "format": "oxfmt src tests",
     "format:check": "oxfmt --check src tests",

@@ -37,6 +37,29 @@ try {
   );
   const expectedEntry = await realpath(join(repoRoot, "src/pi/index.ts"));
 
+  // The portable usage skill is loaded explicitly, not installed as another tool.
+  const { loadSkills } = await import(pathToFileURL(join(packageRoot, "dist/core/skills.js")));
+  const usageSkillDir = join(repoRoot, "src/antigravity/skills/context-usage-analyze");
+  const linkedSkill = join(scratch, "usage-skill");
+  await symlink(usageSkillDir, linkedSkill);
+  const skillResult = loadSkills({
+    cwd: scratch,
+    agentDir: scratch,
+    skillPaths: [linkedSkill],
+    includeDefaults: false,
+  });
+  assert.deepEqual(skillResult.diagnostics, []);
+  assert.equal(skillResult.skills.length, 1);
+  const skill = skillResult.skills[0];
+  assert.equal(skill.name, "context-usage-analyze");
+  assert.match(skill.description, /Context/);
+  assert.equal(skill.disableModelInvocation, false);
+  assert.equal(await realpath(skill.filePath), await realpath(join(usageSkillDir, "SKILL.md")));
+  assert.equal(
+    await realpath(join(dirname(await realpath(skill.filePath)), "../../../usage/cli.ts")),
+    await realpath(join(repoRoot, "src/usage/cli.ts")),
+  );
+
   // 1. Discover via repository-root symlink (uses package.json pi.extensions)
   const agentRepoLink = join(scratch, "agent-repo-link");
   await mkdir(join(agentRepoLink, "extensions"), { recursive: true });

@@ -27,6 +27,12 @@ flowchart TD
   O -. "guards mutations" .-> L
 ```
 
+## Agent-facing brief presentation
+
+`projects/session.ts` owns active visibility and one-hop orientation assembly. `projects/brief.ts` derives readable Markdown from that assembled snapshot; it does not read the store, select relevant sentences, call a model, or change canonical data. Pi and MCP share its orientation/recap renderers and literal-data fencing while retaining their own session integration and evidence collection.
+
+The view preserves full active explanations, approval states, source identities and pinned document navigation. Remaining fields stay visible as JSON metadata. Only an exactly duplicated selected-owner artifact array may be omitted; required descriptors and catalog entries remain separately readable. This is a presentation boundary, not a second authored summary or a claim of reduced tokens or better model adherence.
+
 ## Maintaining current understanding
 
 When consequential understanding changes, the agent—not SQLite—must reconcile the affected explanation:
@@ -128,6 +134,7 @@ src/core/
 | `projects/artifacts.ts`      | Immutable artifact upserts, character paging, pinned line reads (`N:16hex\|text`), atomic `body_edits`                              |
 | `projects/dependencies.ts`   | Store-wide acyclic `depends_on` DAG validation, readiness, transitive prerequisites, downstream effects                             |
 | `projects/session.ts`        | Active projection (`compact`) and one-hop `orientationBundle` / `resumeBundle` assembly                                             |
+| `projects/brief.ts`          | Pure orientation/recap Markdown rendering, verbatim explanations, residual metadata and safe literal blocks                         |
 | `projects/tightening.ts`     | Reversible visibility hiding/restoring (`consult_on_demand_*`), artifact retirement, evidence curation                              |
 | `projects/records.ts`        | Revision-pinned single-record reader (`context_project_record`)                                                                     |
 | `projects/search.ts`         | Title/goal-only project discovery ranking (`context_project search`)                                                                |

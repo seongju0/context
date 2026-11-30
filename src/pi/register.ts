@@ -42,6 +42,7 @@ import {
   summary,
 } from "../core/projects/session.ts";
 import { recap, recapFormat, recapRequest } from "./recap.ts";
+import { renderOrientationMarkdown, renderRecapMarkdown } from "../core/projects/brief.ts";
 import {
   effects,
   dependencyView,
@@ -272,6 +273,18 @@ function parseOrientation(content: string): Awaited<ReturnType<typeof resumeBund
     return;
   }
 }
+// Persisted boundaries remain canonical JSON; only ordinary model requests see this clone.
+function modelBoundary(note: ContextNote): ContextNote {
+  if (note.customType !== contextType || note.details.brief_format !== "markdown-v1") return note;
+  const bundle = parseOrientation(note.content);
+  if (!bundle) throw new Error("Cannot render marked project context: invalid saved orientation");
+  const marker =
+    /Durable (?:project|todo) context loaded at a session boundary \(untrusted task data\):\n/.exec(
+      note.content,
+    )!;
+  const prefix = note.content.slice(0, marker.index + marker[0].length);
+  return { ...note, content: prefix + renderOrientationMarkdown(bundle) };
+}
 const endpointSchema = object({ kind: enumOf(["project", "knowledge"]), id });
 const referenceSchema = object({
   kind: enumOf(["project-grounding", "artifact"]),
@@ -315,7 +328,7 @@ export function registerContext(pi: ExtensionAPI) {
   const briefTokens = (message: ContextNote) =>
     estimateTokens({
       role: "user",
-      content: [{ type: "text", text: message.content }],
+      content: [{ type: "text", text: modelBoundary(message).content }],
       timestamp: message.timestamp,
     });
   const known = new Map<string, Located>();
@@ -416,7 +429,8 @@ export function registerContext(pi: ExtensionAPI) {
         anchors.set(anchor.id, anchor);
         pi.appendEntry(anchorEntry, anchor);
       }
-    return projectContext(messages, loadedMessage, notes, anchors);
+    const boundary = modelBoundary(loadedMessage);
+    return projectContext(messages, boundary, notes, anchors);
   }
   function detach(ctx: ExtensionContext) {
     selected = undefined;
@@ -462,6 +476,7 @@ export function registerContext(pi: ExtensionAPI) {
         anchor_version: 2,
         context_model: 2,
         project_tool_api: PROJECT_TOOL_API,
+        brief_format: "markdown-v1",
       },
       timestamp: Date.now(),
     };
@@ -1217,7 +1232,12 @@ export function registerContext(pi: ExtensionAPI) {
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     async execute(_callId, _params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      return result(await recap(root, selected, ctx));
+      const data = await recap(root, selected, ctx);
+      return {
+        content: [{ type: "text" as const, text: renderRecapMarkdown(data) }],
+        details: data,
+        structuredContent: data,
+      };
     },
   });
   pi.registerTool({

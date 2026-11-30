@@ -20,6 +20,17 @@ ln -s "$CONTEXT_ROOT" "$HOME/.pi/agent/extensions/context"
 
 The two persistent links are alternatives, not sequential steps. Inspect any existing installation instead of overwriting it. Pi must itself run under Node 26+; reloading extensions cannot upgrade the running Node process. [Store configuration](../core/README.md#storage-configuration) is shared with other integrations.
 
+## Optional usage-analysis skill
+
+The portable [context-usage-analyze skill](../antigravity/skills/context-usage-analyze/SKILL.md) is separate from the extension's 11 tools. To expose it in a new Pi session without a persistent install, use:
+
+```sh
+pi -e "$CONTEXT_ROOT/src/pi/index.ts" \
+  --skill "$CONTEXT_ROOT/src/antigravity/skills/context-usage-analyze"
+```
+
+Keep the checkout intact; the skill resolves its [read-only CLI](../usage/README.md) from its physical directory, including through symlinks. Explicit roots/snapshots and selected content pages govern each analysis; loading the skill does not scan journals, attach a project or initialize the database. SDK loading/path tests do not establish automatic model selection or semantic savings. Existing sessions are not automatically reloaded or reconfigured.
+
 ## How Pi Integrates This Extension
 
 ```text
@@ -41,6 +52,16 @@ Pi Startup / Discovery
 - **Subagent integration:** Pi's `subagent` extension imports `delegation.ts` (to prepare/validate grants in the parent) and generates a per-child wrapper pointing at `realpath(reader.ts)`, which Pi loads into the child RPC process instead of the full `index.ts`.
 
 External relationships use the same checkpoint `external_links` metadata contract as MCP; see [external project links](../core/README.md#external-project-links). The provider executor and `/context sync` are retired (sync reports an explicit diagnostic, never selects a project). Existing authorized tools and host/agent policy own external reads/writes and confirmations, not Context. API2 refreshes older API briefs that use the current session labels; it does not restore retired `todo-*` metadata.
+
+## Readable briefs and saved-boundary compatibility
+
+Context keeps the complete JSON brief in Pi's journal for recovery, including its saved guidance/reconciliation prefix, source watch and load identity. New brief boundaries carry `details.brief_format: "markdown-v1"`. At the ordinary request-time `context` hook, the adapter derives a Markdown clone from that saved snapshot and passes it to the existing anchored projection. The shared renderer lives in `core/projects/brief.ts`; it has no Pi SDK, storage or mutable session dependencies.
+
+The agent-facing view preserves full explanations, decision approval states, source attribution and exact pinned document read targets. It is not a semantic summary or a second canonical store. Native attach/resume tool receipts remain unchanged. Native `context_project_recap` returns complete Markdown text with unchanged full `details` / `structuredContent`, retaining Pi's bounded active-branch evidence and read-only behavior.
+
+Compatible existing `context-brief-v1` boundaries without the format marker keep their original JSON presentation on reopen/reload. They are not rewritten or automatically refreshed; a normal explicit refresh or lifecycle reset creates a new marked boundary. This presentation compatibility is separate from the retired-label behavior below.
+
+The footer's brief estimate uses Pi's SDK estimator on the projected loaded text, including its saved guidance/reconciliation prefix. It excludes supplemental notices, tool history and artifact reads. Native compaction still serializes canonical messages and can therefore see saved JSON; native session-usage/threshold accounting is separate from the brief footer. Other extensions may transform requests afterward. This change does not replace native compaction, strengthen preservation scheduling or establish token/accuracy savings.
 
 ## Resume sessions after the label cleanup
 
@@ -75,6 +96,7 @@ sequenceDiagram
   Reg->>Core: restore selection + watch revisions
   Pi->>Reg: context (before each model call)
   Reg->>Core: check watched revisions for external drift
+  Note over Reg: derive marked Markdown view from saved JSON
   Reg->>Ctx: projectContext() (pin brief + notes at first-delivery anchors)
   Ctx-->>Pi: projected messages (prompt-cache stable)
   Pi->>Reg: tool call (context*, context_project*)

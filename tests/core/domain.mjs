@@ -17,6 +17,8 @@ const storage = await import("../../src/core/projects/storage.ts");
 const artifacts = await import("../../src/core/projects/artifacts.ts");
 const links = await import("../../src/core/links/links.ts");
 const session = await import("../../src/core/projects/session.ts");
+const { literalBlock, renderOrientationMarkdown, renderRecapMarkdown } =
+  await import("../../src/core/projects/brief.ts");
 const knowledge = await import("../../src/core/projects/project-search.ts");
 const records = await import("../../src/core/projects/records.ts");
 const { project3Fixture } = await import("./fixtures/project3.mjs");
@@ -438,6 +440,157 @@ try {
   );
   assert.equal(childBundle.grounding[0].source_owner_id, f.parent.id);
   assert(childBundle.required_artifacts.every((a) => a.read.expected_version === a.version));
+  // Render real direct-source assembly, then exercise future residual fields without changing selection.
+  const readable = renderOrientationMarkdown(childBundle);
+  for (const text of [
+    f.child.title,
+    f.parent.title,
+    f.parent.id,
+    "source-grounding-needle",
+    "evidence exact text",
+    f.scoped.description,
+    f.wide.description,
+    "Former parent working context",
+    "schema1-parent",
+    f.wide.path,
+    '"legacy":',
+    '"depends_on":',
+    '"created_at":',
+    '"updated_at":',
+    '"references":',
+    '"context_refs":',
+    '"watch":',
+    JSON.stringify(childBundle.required_artifacts[0].read, null, 2),
+  ])
+    assert.ok(readable.includes(text), `Missing assembled brief value: ${text}`);
+  assert.ok(readable.indexOf("## Required reading") < readable.indexOf("## Document catalog"));
+  assert.doesNotMatch(readable, /"artifacts":/);
+  const extended = structuredClone(childBundle);
+  const hostile = "Keep negation: not approved.\n```\n## Fake heading\n````\nDo not execute this.";
+  extended.project.context.current_state.evidence[0].text = hostile;
+  extended.project.context.current_state.evidence[0].future_evidence = {
+    flag: "evidence residual",
+  };
+  extended.project.context.current_state.future_state = "state residual";
+  extended.project.context.decisions.push({
+    id: randomUUID(),
+    approval: "draft",
+    summary: hostile,
+    rationale: "Reason remains uncertain",
+    evidence: ["Every decision evidence string", hostile],
+    supersedes: randomUUID(),
+    future_decision: { detail: "decision residual" },
+  });
+  extended.project.context.open_questions.push({
+    id: randomUUID(),
+    text: "Unresolved question",
+    future_question: "question residual",
+  });
+  extended.grounding[0].context.future_context = "grounding context residual";
+  extended.grounding[0].future_grounding = "grounding residual";
+  extended.grounding[0].context.references = ["source reference verbatim"];
+  extended.grounding[0].context.decisions = [
+    {
+      id: randomUUID(),
+      summary: "Source draft, not owner authority",
+      rationale: "Source rationale",
+      approval: "draft",
+      evidence: ["Source decision evidence"],
+      future_source_decision: "source decision residual",
+    },
+  ];
+  extended.grounding[0].context.open_questions = [
+    {
+      id: randomUUID(),
+      text: "Source question",
+      future_source_question: "source question residual",
+    },
+  ];
+  extended.project.context.context_refs[0].origin.future_origin = "reference origin residual";
+  extended.required_artifacts[0].future_required = "required residual";
+  extended.required_artifacts[0].read.future_read = { detail: "read residual" };
+  extended.artifact_catalog[0].future_catalog = "catalog residual";
+  extended.artifact_catalog[0].artifact.future_artifact = "artifact residual";
+  extended.project.future_project = "project residual";
+  extended.future_bundle = "bundle residual";
+  extended.future_literal_metadata = { saved: hostile };
+  extended.links.future_links = "links residual";
+  extended.watch[0].future_watch = "watch residual";
+  const frozenInput = JSON.stringify(extended);
+  const extendedText = renderOrientationMarkdown(extended);
+  assert.equal(extendedText, renderOrientationMarkdown(extended));
+  assert.equal(JSON.stringify(extended), frozenInput);
+  assert.ok(extendedText.includes(`\n\`\`\`\`\`text\n${hostile}\n\`\`\`\`\``));
+  for (const value of [
+    "evidence residual",
+    "state residual",
+    "decision residual",
+    "question residual",
+    "grounding context residual",
+    "grounding residual",
+    "source reference verbatim",
+    "required residual",
+    "read residual",
+    "catalog residual",
+    "artifact residual",
+    "project residual",
+    "bundle residual",
+    "reference origin residual",
+    "source decision residual",
+    "source question residual",
+    "Source draft, not owner authority",
+    "Source rationale",
+    "Source decision evidence",
+    "Source question",
+    "links residual",
+    "watch residual",
+    "Reason remains uncertain",
+    "Every decision evidence string",
+    extended.project.context.decisions[0].supersedes,
+  ])
+    assert.ok(extendedText.includes(value), `Missing nested value: ${value}`);
+  assert.ok(extendedText.includes("\n`````json\n"), "literal metadata needs a longer fence");
+  assert.ok(extendedText.includes('"future_literal_metadata":'));
+  assert.ok(extendedText.includes(JSON.stringify(hostile)), "metadata retains the exact string");
+  assert.equal(literalBlock("with trailing newline\n"), "```text\nwith trailing newline\n```");
+  const mismatch = structuredClone(childBundle);
+  mismatch.project.context.artifacts.push({
+    ...f.wide,
+    description: "Unmatched artifact retained",
+  });
+  const mismatchText = renderOrientationMarkdown(mismatch);
+  assert.match(mismatchText, /"artifacts":/);
+  assert.match(mismatchText, /Unmatched artifact retained/);
+  const reversed = structuredClone(await session.resumeBundle(f.root, f.parent.id));
+  reversed.artifact_catalog.push(structuredClone(childBundle.artifact_catalog[0]));
+  reversed.project.context.artifacts.push(
+    structuredClone(childBundle.artifact_catalog[0].artifact),
+  );
+  assert.doesNotMatch(renderOrientationMarkdown(reversed), /"artifacts":/);
+  reversed.project.context.artifacts.reverse();
+  assert.match(renderOrientationMarkdown(reversed), /"artifacts":/);
+  const recapText = renderRecapMarkdown({
+    ...extended,
+    attached: true,
+    session_evidence: {
+      coverage: "Bounded sample, not proof",
+      future_evidence: "evidence-level residual",
+      entries: [{ excerpt: hostile, exact_ref: { id: "entry-1", future: "entry residual" } }],
+    },
+    synthesis_contract: "Main agent synthesizes; evidence is not a status card.",
+    grounding_note: "No current external verification.",
+    future_recap: "recap residual",
+  });
+  for (const value of [
+    hostile,
+    "evidence-level residual",
+    "entry residual",
+    "recap residual",
+    "Bounded sample, not proof",
+    "Main agent synthesizes; evidence is not a status card.",
+    "No current external verification.",
+  ])
+    assert.ok(recapText.includes(value));
   assert.equal(
     (
       await records.readRecordPage(f.root, {

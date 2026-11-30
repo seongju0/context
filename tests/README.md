@@ -10,10 +10,11 @@ Use Node.js 26+ and the checkout's installed dependencies (`npm ci` from the rep
 
 ```sh
 npm run check     # lint, formatting, typecheck, then available suites
-npm test          # core + MCP + Pi when the Pi SDK is available
+npm test          # core + MCP + usage + Pi when the Pi SDK is available
 npm run test:core # real SQLite library/storage scenarios
 npm run test:mcp  # stdio MCP conversations and hook/launcher subprocesses
-npm run test:pi   # Pi SDK discovery, tools, lifecycle, and scoped-reader scenarios
+npm run test:pi   # Pi SDK discovery, tools, lifecycle, scoped-reader and skill-loading scenarios
+npm run test:usage # real read-only CLI over synthetic Pi/AGY native files
 ```
 
 The runner finds a globally installed `@earendil-works/pi-coding-agent` or accepts its absolute package directory in `PI_TEST_PACKAGE_ROOT`:
@@ -35,8 +36,11 @@ Tests create disposable stores, session files, and transcripts under temporary d
 | Store selection, unsupported roots and existing-only reads                 | `core/storage.mjs` | Filesystem and current-schema SQLite stores                                     |
 | Advertised tools, session isolation, attachment, mutations and readback    | `mcp/server.mjs`   | SDK client → stdio server subprocess → library → disposable store/session files |
 | Hook input/output and plugin launch paths                                  | `mcp/hooks.mjs`    | Hook/launcher subprocesses and synthetic host payloads                          |
-| Extension discovery and scoped-reader composition                          | `pi/package.mjs`   | Real Pi loader and generated consumer wrapper                                   |
+| Extension discovery, scoped-reader composition and portable usage skill    | `pi/package.mjs`   | Real Pi extension/skill loaders, physical helper path and generated wrapper     |
 | Pi tools, approvals, journal projection and lifecycle                      | `pi/projects.mjs`  | Real SDK loader/argument validation, extension handlers, library, and SQLite    |
+| Offline usage discovery, native accounting, pins and selected field pages  | `usage.mjs`        | Real CLI subprocesses and disposable synthetic Pi/AGY files, no live sources    |
+
+The usage suite needs no installed Pi SDK. Run it directly with `node tests/usage.mjs`, through `npm run test:usage`, or with `node tests/run.mjs --usage`. Its scenarios preserve source bytes/trees and cover shared scan/output budgets, privacy-safe diagnostics, branches/windows, explicit copied ancestry, direct/nested usage, compact AGY host truncation and whitelisted field reads. Skill-loader checks establish packaging/path discovery, not automatic model activation; no live source crawl or paid model trial is part of these tests.
 
 These suites own different boundaries. Do not repeat every domain permutation through every adapter.
 
