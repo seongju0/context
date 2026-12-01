@@ -49,10 +49,10 @@ export function recordTarget(
   limit?: number,
 ) {
   return {
-    tool: "context_project_record",
+    tool: "context_project",
+    action: "read_question",
     id: todo.id,
     expected_revision: todo.revision,
-    source_kind: record.source_kind,
     record_id: record.record_id,
     view,
     offset,
@@ -64,7 +64,7 @@ export async function readRecordPage(root: string, input: RecordInput, signal?: 
   requireId(input.id);
   if (input.source_kind !== "question")
     throw new Error(
-      "Record reads are question-only; read the Brief, owning topic or historical source archive with context_project_artifact",
+      "Record reads are question-only; read the Brief, owning topic or historical source archive with context_document",
     );
   if (!Number.isSafeInteger(input.expected_revision) || input.expected_revision < 1)
     throw new Error("expected_revision is required and must be a positive integer");

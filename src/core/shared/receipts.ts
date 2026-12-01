@@ -74,14 +74,15 @@ export function tightenReceipt<T extends Located & { dependency: unknown }>(
 }
 export function validateArtifactUpsertParams(params: Record<string, any>): void {
   if (["start_line", "end_line", "offset", "limit"].some((key) => params[key] !== undefined))
-    throw new Error("Read fields are not valid on upsert");
+    throw new Error("Read fields are not valid on document save");
   if (params.body !== undefined && params.body_edits !== undefined)
     throw new Error("body and body_edits cannot be combined");
   const required = params.artifact_id
     ? ["revision", "expected_version"]
     : ["revision", "title", "kind", "description", "lifecycle", "required", "body"];
   const missing = required.filter((field) => params[field] === undefined);
-  if (missing.length) throw new Error("upsert missing required fields: " + missing.join(", "));
+  if (missing.length)
+    throw new Error("document save missing required fields: " + missing.join(", "));
   if (!params.artifact_id && params.body_edits !== undefined)
     throw new Error("body_edits requires an existing artifact_id");
 }

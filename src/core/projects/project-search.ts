@@ -1,5 +1,5 @@
 /**
- * Project-memory literal substring search (`context_project_search`) over project records
+ * Project-memory literal substring search (`context_search`) over project records
  * and cataloged artifact bodies. Distinct from `library.ts` (reusable knowledge entries).
  */
 import { createHash } from "node:crypto";
@@ -185,7 +185,7 @@ export async function collectKnowledgeMatches(
         add(field, field, todo[field], {
           in_active_context: true,
           inactive_reasons: [],
-          read: { tool: "context_project", action: "get", selector: todo.id, view },
+          read: { tool: "context_project", action: "read", selector: todo.id, view },
         });
     for (const artifact of row.documents) {
       if (
@@ -220,7 +220,7 @@ export async function collectKnowledgeMatches(
             ? { match_offset: bodyMatch, match_line: body.slice(0, bodyMatch).split("\n").length }
             : {}),
           read: {
-            tool: "context_project_artifact",
+            tool: "context_document",
             action: "read",
             id: todo.id,
             artifact_id: artifact.id,

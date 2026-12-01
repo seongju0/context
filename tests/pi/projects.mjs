@@ -356,10 +356,10 @@ try {
     const readerLoaded = await loadExtensions([readerWrapper], scratch, undefined, readerRuntime);
     assert.deepEqual(readerLoaded.errors, []);
     const readerExtension = readerLoaded.extensions[0];
-    assert.deepEqual([...readerExtension.tools.keys()], ["context_project_artifact"]);
+    assert.deepEqual([...readerExtension.tools.keys()], ["context_document"]);
     assert.equal(readerExtension.handlers.size, 0);
     assert.equal(readerExtension.commands.size, 0);
-    const readerTool = readerExtension.tools.get("context_project_artifact").definition;
+    const readerTool = readerExtension.tools.get("context_document").definition;
     const readerCall = async (input) =>
       readerTool.execute(
         "reader",
@@ -373,7 +373,7 @@ try {
         {},
       );
     for (const bad of [
-      { action: "upsert", ...targets[0] },
+      { action: "save", ...targets[0] },
       { id: targets[0].id, artifact_id: targets[0].artifact_id },
       { ...targets[0], root },
       { ...targets[0], start_line: 1, end_line: 2 },
@@ -487,7 +487,7 @@ try {
       originalVersion = item.documents.filter((doc) => doc.role === "topic")[0].current_version;
     const original = bodyBytes(item, originalVersion);
     const read = (extra = {}) =>
-      pi.callRaw("context_project_artifact", {
+      pi.callRaw("context_document", {
         action: "read",
         id: owner.todo.id,
         artifact_id: artifactId,
@@ -497,8 +497,8 @@ try {
         ...extra,
       });
     const upsert = (extra) =>
-      pi.callRaw("context_project_artifact", {
-        action: "upsert",
+      pi.callRaw("context_document", {
+        action: "save",
         id: owner.todo.id,
         artifact_id: artifactId,
         revision: item.todo.revision,
@@ -511,7 +511,7 @@ try {
         .trimEnd()
         .split("\n")
         .map((line) => line.split("|")[0]);
-    const found = await pi.call("context_project_search", {
+    const found = await pi.call("context_search", {
       query: "café",
       selector: owner.todo.id,
     });
@@ -519,8 +519,7 @@ try {
     assert.equal(found.results[0].match_offset, original.toString().indexOf("café"));
     assert.equal(found.results[0].read.offset, Math.max(0, found.results[0].match_offset - 80));
     assert.equal(
-      (await pi.call("context_project_search", { query: metadata.description })).results[0]
-        .match_line,
+      (await pi.call("context_search", { query: metadata.description })).results[0].match_line,
       undefined,
     );
     const raw = await read(),
@@ -652,8 +651,7 @@ try {
     await assert.rejects(read({ expected_version: originalVersion }), /changed/);
     const fresh = await instance();
     assert.equal(
-      (await fresh.call("context_project_search", { query: "Updated repeat" })).results[0]
-        .match_line,
+      (await fresh.call("context_search", { query: "Updated repeat" })).results[0].match_line,
       4,
     );
     const bundle = await resumeBundle(lineRoot, owner.todo.id);
@@ -662,7 +660,7 @@ try {
       item.documents.filter((doc) => doc.role === "topic")[0].current_version,
     );
     assert.ok(!JSON.stringify(bundle).includes("Updated repeat"), "orientation is catalog-only");
-    await fresh.call("context_project", { action: "resume", selector: owner.todo.id });
+    await fresh.call("context_session", { action: "attach", selector: owner.todo.id });
     assert.match(
       fresh.stored.find((entry) => entry.customType === "context-brief-v1").content,
       /topic owns detailed rules, reasons, alternatives, scoped agreement provenance and reopened choices/,
@@ -722,7 +720,7 @@ try {
     await assert.rejects(read({ start_line: 2 }), /character paging/);
     assert.equal(
       (
-        await pi.call("context_project_artifact", {
+        await pi.call("context_document", {
           action: "read",
           id: owner.todo.id,
           artifact_id: artifactId,
@@ -773,7 +771,7 @@ try {
     assert.equal(logicalState(), invalidBefore);
     assert.equal(
       (
-        await pi.call("context_project_artifact", {
+        await pi.call("context_document", {
           action: "read",
           id: owner.todo.id,
           artifact_id: artifactId,
@@ -1051,7 +1049,7 @@ try {
 
   // Real extension loader, schema validation, selection restoration and nonforcing bookkeeping guidance.
   const pi = await instance([], true);
-  await pi.call("context_project", { action: "resume", selector: child.todo.id });
+  await pi.call("context_session", { action: "attach", selector: child.todo.id });
   assert.equal(restoreSelection(pi.stored), child.todo.id);
   const [context] = await pi.emit("context", { messages: [] });
   assert.match(context.messages.at(-1).content, /Converter tested/);
@@ -1121,9 +1119,36 @@ try {
     reminderContext.messages.find((message) => message.customType === "todo-checkpoint-request"),
     oldReminder,
   ); // Obsolete notes are ordinary history, not current Context-owned messages.
-  await pi.extension.commands.get("context").handler("checkpoint", pi.ctx);
+  const command = pi.extension.commands.get("context");
+  const commandHistory = structuredClone(pi.stored);
+  const commandState = savedJSON(child);
+  for (const [old, replacement] of [
+    ["resume", "attach"],
+    ["checkpoint", "preserve"],
+    ["tighten", "document-state"],
+    ["leave", "detach"],
+  ]) {
+    for (const input of [old, old + " " + child.todo.id]) {
+      await command.handler(input, pi.ctx);
+      assert.match(pi.warnings.at(-1), new RegExp("/context " + replacement));
+      assert.deepEqual(pi.stored, commandHistory, "removed commands never attach or mutate");
+      assert.equal(savedJSON(child), commandState);
+    }
+  }
+  await command.handler("attach", pi.ctx);
+  assert.match(pi.warnings.at(-1), /Usage: \/context attach <selector>/);
+  await command.handler("status", pi.ctx);
+  assert.equal(JSON.parse(pi.warnings.at(-1)).selected.id, child.todo.id);
+  assert.deepEqual(pi.stored, commandHistory, "status is read-only and does not send a turn");
+  assert.equal(savedJSON(child), commandState);
+  assert.deepEqual(
+    command.getArgumentCompletions("").map((x) => x.value),
+    ["attach", "refresh", "recap", "preserve", "document-state", "detach", "status", "set-status"],
+  );
+  await command.handler("preserve", pi.ctx);
   assert.equal(pi.stored.at(-1).type, "user_request");
-  await pi.call("context_project_ack", {
+  await pi.call("context_session", {
+    action: "acknowledge",
     id: child.todo.id,
     reason: "no_change",
     explanation: "Only inspected context",
@@ -1135,7 +1160,7 @@ try {
   const blank = await instance();
   assert.equal((await blank.emit("context", { messages: [] }))[0].messages.length, 0);
   const beforeSearchErrors = await list(root);
-  await assert.rejects(blank.call("context_project", { action: "search" }), /query required/);
+  await assert.rejects(blank.call("context_project", { action: "search" }), /query.*required/);
   await assert.rejects(
     blank.call("context_project", { action: "search", query: " --!? " }),
     /letters or numbers/,
@@ -1145,24 +1170,34 @@ try {
     /validation/i,
   );
   await assert.rejects(
-    blank.call("context", { action: "read", selector: child.todo.id, view: "full" }),
-    /kind.*project.*selector.*knowledge.*id/i,
+    blank.call("context_project", { action: "read", selector: child.todo.id, changes: {} }),
+    /Unknown field/i,
   );
   await assert.rejects(
-    blank.call("context", { action: "read", kind: "all", view: "full" }),
-    /kind.*project.*knowledge/i,
+    blank.call("context_document", {
+      action: "read",
+      id: child.todo.id,
+      artifact_id: child.documents[0].id,
+      body: "forbidden",
+    }),
+    /Unknown field/i,
   );
   await assert.rejects(
-    blank.call("context", { action: "read", kind: "project", id: child.todo.id }),
-    /selector.*id.*forbidden/i,
+    blank.call("context_project", { action: "read", view: "active", id: child.todo.id }),
+    /selector.*required|Unknown field/i,
   );
   await assert.rejects(
-    blank.call("context", { action: "read", kind: "project", selector: child.todo.id, offset: 0 }),
-    /forbidden.*fields/i,
+    blank.call("context_project", {
+      action: "read",
+      view: "active",
+      selector: child.todo.id,
+      offset: 0,
+    }),
+    /Unknown field|validation/i,
   );
   await assert.rejects(
-    blank.call("context_project_artifact", {
-      action: "upsert",
+    blank.call("context_document", {
+      action: "save",
       id: child.todo.id,
       revision: 3,
       title: "Incomplete",
@@ -1173,19 +1208,19 @@ try {
     /missing required fields: description, lifecycle/,
   );
   await assert.rejects(
-    blank.call("context_project_artifact", {
-      action: "upsert",
+    blank.call("context_document", {
+      action: "save",
       id: child.todo.id,
       ...metadata,
       applies_to: undefined,
     }),
-    /missing required fields: revision/,
+    /revision.*required/,
   );
   assert.equal(
     (
-      await blank.call("context", {
+      await blank.call("context_project", {
         action: "read",
-        kind: "project",
+        view: "active",
         selector: child.todo.id,
         view: "full",
       })
@@ -1195,7 +1230,8 @@ try {
   assert.deepEqual(await list(root), beforeSearchErrors);
   assert.deepEqual(blank.stored, []);
   await assert.rejects(
-    blank.call("context_project_checkpoint", {
+    blank.call("context_project", {
+      action: "update",
       id: child.todo.id,
       revision: 3,
       key: "invalid",
@@ -1205,7 +1241,8 @@ try {
   );
   const retiredActions = { next_actions: ["Retired instruction"] };
   await assert.rejects(
-    blank.call("context_project_checkpoint", {
+    blank.call("context_project", {
+      action: "update",
       id: child.todo.id,
       revision: 3,
       key: "retired",
@@ -1214,7 +1251,8 @@ try {
     /validation|additional/i,
   );
   await assert.rejects(
-    blank.call("context_project_tighten", {
+    blank.call("context_document", {
+      action: "set_context_state",
       id: child.todo.id,
       revision: 3,
       reason: "Maintenance",
@@ -1224,8 +1262,8 @@ try {
   );
   assert.throws(() => applyChanges(updated.todo, retiredActions), /unknown/);
   await assert.rejects(
-    blank.call("context_project_artifact", {
-      action: "upsert",
+    blank.call("context_document", {
+      action: "save",
       id: child.todo.id,
       revision: 3,
       ...metadata,
@@ -1235,7 +1273,8 @@ try {
     /validation/i,
   );
   await assert.rejects(
-    blank.call("context_project_checkpoint", {
+    blank.call("context_project", {
+      action: "update",
       id: child.todo.id,
       revision: 3,
       key: "unapproved",
@@ -1244,7 +1283,8 @@ try {
     /explicit user approval|native confirmation/,
   );
   await assert.rejects(
-    pi.call("context_project_checkpoint", {
+    pi.call("context_project", {
+      action: "update",
       id: child.todo.id,
       revision: 3,
       key: "declined",
@@ -1253,7 +1293,8 @@ try {
     /explicit user approval|native confirmation/,
   );
   pi.confirmations.push(true);
-  const accepted = await pi.call("context_project_checkpoint", {
+  const accepted = await pi.call("context_project", {
+    action: "update",
     id: child.todo.id,
     revision: 3,
     key: "approved",
@@ -1269,7 +1310,7 @@ try {
   const continuationRoot = join(scratch, "continuation-todos");
   process.env.CONTEXT_STORE_PATH = continuationRoot;
   const author = await instance();
-  assert.deepEqual(await author.call("context_project", { action: "status" }), { selected: null });
+  assert.deepEqual(await author.call("context_session", { action: "status" }), { selected: null });
   assert.deepEqual(author.stored, []);
   const owner = await author.call("context_project", {
     action: "create",
@@ -1283,14 +1324,15 @@ try {
   });
   assert.equal(candidates[0].id, owner.todo.id);
   await author.call("context_project", {
-    action: "get",
+    action: "read",
     selector: candidates[0].id,
     view: "active",
   });
-  assert.deepEqual(await author.call("context_project", { action: "status" }), { selected: null }); // Discovery/inspection is not attachment.
-  await author.call("context_project", { action: "resume", selector: candidates[0].id });
+  assert.deepEqual(await author.call("context_session", { action: "status" }), { selected: null }); // Discovery/inspection is not attachment.
+  await author.call("context_session", { action: "attach", selector: candidates[0].id });
   const finding = "Verified identifier ownership; deployment remains unverified.";
-  const preserved = await author.call("context_project_checkpoint", {
+  const preserved = await author.call("context_project", {
+    action: "update",
     id: owner.todo.id,
     revision: 1,
     key: "identifier-owner",
@@ -1300,8 +1342,8 @@ try {
   const designBody =
     "# Durable design\n\nRetain the original record identifier during conversion.\n";
   await writeFile(temporaryDesign, designBody);
-  const designed = await author.call("context_project_artifact", {
-    action: "upsert",
+  const designed = await author.call("context_document", {
+    action: "save",
     id: owner.todo.id,
     revision: preserved.todo.revision,
     title: "Identifier migration design",
@@ -1315,12 +1357,12 @@ try {
   await rm(temporaryDesign);
   const fresh = await instance(); // No inherited transcript, selection or temporary source document.
   fresh.ctx.sessionManager.getSessionId = () => "fresh-task-session";
-  assert.deepEqual(await fresh.call("context_project", { action: "status" }), { selected: null });
+  assert.deepEqual(await fresh.call("context_session", { action: "status" }), { selected: null });
   const rediscovered = await fresh.call("context_project", {
     action: "search",
     query: "versioned identifiers",
   });
-  await fresh.call("context_project", { action: "resume", selector: rediscovered[0].id });
+  await fresh.call("context_session", { action: "attach", selector: rediscovered[0].id });
   const [freshContext] = await fresh.emit("context", { messages: [] });
   const brief = freshContext.messages.find(
     (message) => message.customType === "context-brief-v1",
@@ -1328,14 +1370,15 @@ try {
   assert.ok(brief.includes(finding));
   assert.ok(brief.includes("Identifier migration design"));
   assert.ok(!brief.includes("Retain the original record identifier during conversion.")); // Catalog first, body on demand.
-  const durableBody = await fresh.call("context_project_artifact", {
+  const durableBody = await fresh.call("context_document", {
     action: "read",
     id: owner.todo.id,
     artifact_id: designed.documents.filter((doc) => doc.role === "topic")[0].id,
   });
   assert.equal(durableBody.body, designBody);
   assert.equal(durableBody.complete, true);
-  const externalUpdate = await author.call("context_project_checkpoint", {
+  const externalUpdate = await author.call("context_project", {
+    action: "update",
     id: owner.todo.id,
     revision: designed.todo.revision,
     key: "external-nuance",
@@ -1343,7 +1386,7 @@ try {
   });
   const beforeStatus = await savedJSON(owner);
   const beforeStatusEntries = fresh.stored.length;
-  const attachment = await fresh.call("context_project", { action: "status" });
+  const attachment = await fresh.call("context_session", { action: "status" });
   assert.equal(attachment.selected.id, owner.todo.id);
   assert.equal(attachment.selected.revision, externalUpdate.todo.revision);
   assert.equal(attachment.selected.status, "in_progress");
@@ -1362,16 +1405,17 @@ try {
     brief,
   ); // Status neither observes the external write nor refreshes the brief.
   await assert.rejects(
-    fresh.call("context_project", { action: "leave" }),
+    fresh.call("context_session", { action: "detach" }),
     /Checkpoint or acknowledge/,
   ); // Status is not acknowledgement.
-  await fresh.call("context_project_ack", {
+  await fresh.call("context_session", {
+    action: "acknowledge",
     id: owner.todo.id,
     reason: "no_change",
     explanation: "Only recovered saved understanding",
   });
-  await fresh.call("context_project", { action: "leave" });
-  assert.deepEqual(await fresh.call("context_project", { action: "status" }), { selected: null });
+  await fresh.call("context_session", { action: "detach" });
+  assert.deepEqual(await fresh.call("context_session", { action: "status" }), { selected: null });
   assert.equal(await savedJSON(owner), beforeStatus);
 
   // Recap joins live scoped memory to bounded native journal evidence without observing or saving it.
@@ -1461,16 +1505,15 @@ try {
       applies_to: [],
     });
     const recapPi = await instance();
-    await recapPi.call("context_project", { action: "resume", selector: recapChild.todo.id });
-    await recapPi.call("context_project_tighten", {
+    await recapPi.call("context_session", { action: "attach", selector: recapChild.todo.id });
+    await recapPi.call("context_document", {
+      action: "set_context_state",
       id: recapChild.todo.id,
       revision: recapSaved.todo.revision,
       reason: "No longer needed in orientation",
-      consult_on_demand_artifacts: [
-        recapSaved.documents.filter((doc) => doc.role === "topic")[0].id,
-      ],
+      hide: [recapSaved.documents.filter((doc) => doc.role === "topic")[0].id],
     });
-    await recapPi.call("context_project", { action: "refresh" });
+    await recapPi.call("context_session", { action: "refresh" });
     await recapPi.emit("before_agent_start"); // A read-only recap must not acknowledge pending work.
     const [recapContext] = await recapPi.emit("context", { messages: [] });
     const marker = {
@@ -1538,10 +1581,10 @@ try {
       .current_version;
     const requiredRecapBody = bodyBytes(recapParent, requiredRecapPath);
     removeBody(recapParent, requiredRecapPath);
-    await assert.rejects(recapPi.call("context_project_recap", {}), /Missing current document/);
+    await assert.rejects(recapPi.call("context_recap", {}), /Missing current document/);
     restoreBody(recapParent, requiredRecapPath, requiredRecapBody);
     const beforeRecapEntries = structuredClone(recapPi.stored);
-    const unavailableRecap = await recapPi.call("context_project_recap", {});
+    const unavailableRecap = await recapPi.call("context_recap", {});
     assert.deepEqual(unavailableRecap.session_evidence.retrieval, {
       tool: "session_history",
       available: false,
@@ -1552,7 +1595,7 @@ try {
     assert.match(unavailableRecap.session_evidence.coverage, /not callable/);
     // External callable-tool boundary only: no sibling history source or archive reads.
     recapPi.ctx.tools = [{ name: "session_history" }];
-    const recapRaw = await recapPi.callRaw("context_project_recap", {});
+    const recapRaw = await recapPi.callRaw("context_recap", {});
     const recapData = recapRaw.structuredContent;
     assert.deepEqual(recapRaw.details, recapData);
     for (const text of [
@@ -1593,7 +1636,7 @@ try {
       ["Scoped recap design"],
     );
     assert.deepEqual(recapData.document_index[0].read, {
-      tool: "context_project_artifact",
+      tool: "context_document",
       action: "read",
       id: recapProject.todo.id,
       artifact_id: recapParent.documents.filter((doc) => doc.role === "topic")[0].id,
@@ -1623,7 +1666,7 @@ try {
       JSON.stringify(recapData),
       /PRIVATE_RECAP|RECAP_BODY_NOT_EAGERLY_READ|Earlier request 0/,
     );
-    assert.deepEqual(await recapPi.call("context_project_recap", {}), recapData);
+    assert.deepEqual(await recapPi.call("context_recap", {}), recapData);
     assert.deepEqual(recapPi.stored, beforeRecapEntries);
     assert.deepEqual(
       await Promise.all([recapParent, recapSaved, recapPrereq].map((row) => savedJSON(row))),
@@ -1638,18 +1681,18 @@ try {
       recapDrift.messages.find((message) => message.customType === "context-drift-v1").content,
       /changed outside this session/,
     );
-    await recapPi.call("context_project_recap", {});
+    await recapPi.call("context_recap", {});
     const [recapDriftAgain] = await recapPi.emit("context", { messages: recapDrift.messages });
     assert.equal(
       recapDriftAgain.messages.find((message) => message.customType === "context-drift-v1").content,
       recapDrift.messages.find((message) => message.customType === "context-drift-v1").content,
     );
     await assert.rejects(
-      recapPi.call("context_project", { action: "leave" }),
+      recapPi.call("context_session", { action: "detach" }),
       /Checkpoint or acknowledge/,
     );
     assert.deepEqual(pendingReconciliation(recapPi.stored, recapChild.todo.id), marker);
-    const recapTool = recapPi.extension.tools.get("context_project_recap").definition;
+    const recapTool = recapPi.extension.tools.get("context_recap").definition;
     assert.equal(recapTool.annotations.readOnlyHint, true);
     assert.match(recapTool.promptGuidelines.join(" "), /generic service or Git status/);
     const recapCommand = recapPi.extension.commands.get("context");
@@ -1665,7 +1708,7 @@ try {
     assert.equal(recapWaited, true);
     assert.deepEqual(recapPi.stored.slice(0, -1), beforeRecapCommand);
     assert.equal(recapPi.stored.at(-1).type, "user_request");
-    assert.match(recapPi.stored.at(-1).content, /Call context_project_recap.*read-only/s);
+    assert.match(recapPi.stored.at(-1).content, /Call context_recap.*read-only/s);
     for (const heading of [
       "## Status —",
       "### This session",
@@ -1679,7 +1722,7 @@ try {
       /do not save, refresh, acknowledge, change progress or begin implementation/,
     );
     const unattachedRecap = await instance();
-    assert.equal((await unattachedRecap.call("context_project_recap", {})).attached, false);
+    assert.equal((await unattachedRecap.call("context_recap", {})).attached, false);
     await unattachedRecap.extension.commands.get("context").handler("recap", unattachedRecap.ctx);
     assert.match(unattachedRecap.warnings.at(-1), /No project attached/);
     assert.deepEqual(unattachedRecap.stored, []);
@@ -1716,14 +1759,16 @@ try {
     outcome: "Save findings",
     depends_on: [prerequisite.todo.id],
   });
-  await activity.call("context_project", { action: "resume", selector: activityChild.todo.id });
-  await activity.call("context_project", { action: "get", selector: activityChild.todo.id });
-  await activity.call("context_project_ack", {
+  await activity.call("context_session", { action: "attach", selector: activityChild.todo.id });
+  await activity.call("context_project", { action: "read", selector: activityChild.todo.id });
+  await activity.call("context_session", {
+    action: "acknowledge",
     id: activityChild.todo.id,
     reason: "no_change",
     explanation: "Only read context",
   });
-  const empty = await activity.call("context_project_checkpoint", {
+  const empty = await activity.call("context_project", {
+    action: "update",
     id: activityChild.todo.id,
     revision: 1,
     key: "empty",
@@ -1732,7 +1777,8 @@ try {
   assert.equal(empty.todo.status, "todo");
   assert.equal((await locate(activityRoot, activityProject.todo.id)).todo.revision, 1);
   const activityChanges = { questions: [{ text: "Does preparation cover the revised scope?" }] };
-  const startedRaw = await activity.callRaw("context_project_checkpoint", {
+  const startedRaw = await activity.callRaw("context_project", {
+    action: "update",
     id: activityChild.todo.id,
     revision: 2,
     key: "first-finding",
@@ -1752,7 +1798,8 @@ try {
     affected_dependents: started.affected_dependents,
   });
   assert.ok(startedRaw.content[0].text.length < JSON.stringify(started).length / 2);
-  const routineRaw = await activity.callRaw("context_project_checkpoint", {
+  const routineRaw = await activity.callRaw("context_project", {
+    action: "update",
     id: prerequisite.todo.id,
     revision: 1,
     key: "routine-empty",
@@ -1764,7 +1811,8 @@ try {
   assert.equal(started.dependency.review_required, false);
   assert.equal((await locate(activityRoot, activityProject.todo.id)).todo.status, "todo");
   assert.equal((await locate(activityRoot, prerequisite.todo.id)).todo.status, "todo");
-  const replayRaw = await activity.callRaw("context_project_checkpoint", {
+  const replayRaw = await activity.callRaw("context_project", {
+    action: "update",
     id: activityChild.todo.id,
     revision: 2,
     key: "first-finding",
@@ -1793,7 +1841,8 @@ try {
   );
   assert.match(activity.statuses.at(-1), /^project · in progress · /);
   await assert.rejects(
-    activity.call("context_project_checkpoint", {
+    activity.call("context_project", {
+      action: "update",
       id: activityChild.todo.id,
       revision: 3,
       key: "too-soon",
@@ -1812,13 +1861,14 @@ try {
   assert.equal(activityDiscovery.panels.length, 0);
 
   // Artifact-first activity starts only its owner, even when another project is attached.
-  await activity.call("context_project_checkpoint", {
+  await activity.call("context_project", {
+    action: "update",
     id: activityProject.todo.id,
     revision: 1,
     key: "reset-project",
     changes: { status: "todo" },
   });
-  await activity.call("context_project", { action: "resume", selector: activityProject.todo.id });
+  await activity.call("context_session", { action: "attach", selector: activityProject.todo.id });
   const artifactChild = await activity.call("context_project", {
     action: "create",
     type: "simple",
@@ -1834,8 +1884,8 @@ try {
     applies_to: [],
     body: "# Draft plan",
   };
-  const artifactRaw = await activity.callRaw("context_project_artifact", {
-    action: "upsert",
+  const artifactRaw = await activity.callRaw("context_document", {
+    action: "save",
     id: artifactChild.todo.id,
     revision: 1,
     ...activityMetadata,
@@ -1851,8 +1901,8 @@ try {
     status: "in_progress",
   });
   assert.ok(artifactRaw.content[0].text.length < JSON.stringify(artifactStarted).length / 2);
-  const metadataOnly = await activity.callRaw("context_project_artifact", {
-    action: "upsert",
+  const metadataOnly = await activity.callRaw("context_document", {
+    action: "save",
     id: artifactChild.todo.id,
     revision: 2,
     artifact_id: artifactStarted.documents.filter((doc) => doc.role === "topic")[0].id,
@@ -1865,7 +1915,7 @@ try {
     JSON.parse(metadataOnly.content[0].text).version,
     artifactStarted.documents.find((doc) => doc.role === "topic").current_version,
   );
-  const artifactRead = await activity.callRaw("context_project_artifact", {
+  const artifactRead = await activity.callRaw("context_document", {
     action: "read",
     id: artifactChild.todo.id,
     artifact_id: artifactStarted.documents.filter((doc) => doc.role === "topic")[0].id,
@@ -1885,27 +1935,30 @@ try {
   );
   for (const status of ["done", "canceled"]) {
     const parent = await locate(activityRoot, activityProject.todo.id);
-    const terminalParent = await activity.call("context_project_checkpoint", {
+    const terminalParent = await activity.call("context_project", {
+      action: "update",
       id: parent.todo.id,
       revision: parent.todo.revision,
       key: `parent-${status}`,
       changes: { status },
     });
     const child = await locate(activityRoot, artifactChild.todo.id);
-    const terminalChild = await activity.call("context_project_checkpoint", {
+    const terminalChild = await activity.call("context_project", {
+      action: "update",
       id: child.todo.id,
       revision: child.todo.revision,
       key: `child-${status}`,
       changes: { status },
     });
-    const noted = await activity.call("context_project_checkpoint", {
+    const noted = await activity.call("context_project", {
+      action: "update",
       id: child.todo.id,
       revision: terminalChild.todo.revision,
       key: `note-${status}`,
       changes: { questions: [{ text: "Keep historical notes" }] },
     });
-    const archived = await activity.call("context_project_artifact", {
-      action: "upsert",
+    const archived = await activity.call("context_document", {
+      action: "save",
       id: child.todo.id,
       revision: noted.todo.revision,
       ...activityMetadata,
@@ -1996,11 +2049,14 @@ try {
   );
   assert.ok(found.slice(1).every((row) => row.parent_id === null && row.parent_title === null));
   assert.deepEqual(await recall.call("context_project", recallQuery), found);
+  await assert.rejects(
+    recall.call("context_project", { ...recallQuery, include_done: false }),
+    /Unknown field/,
+  );
   assert.deepEqual(
     (
       await recall.call("context_project", {
         ...recallQuery,
-        include_done: false,
         status: "done",
         type: "simple",
       })
@@ -2062,8 +2118,8 @@ try {
   ]);
   assert.deepEqual(recall.stored, []); // Discovery never attaches or injects a brief.
   assert.deepEqual(await Promise.all(recallRows.map((row) => savedJSON(row))), recallBytes);
-  const recalled = await recall.call("context_project", {
-    action: "resume",
+  const recalled = await recall.call("context_session", {
+    action: "attach",
     selector: found[0].id,
   });
   assert.equal(recalled.context_loaded, true);
@@ -2118,29 +2174,33 @@ try {
   assert.equal(restoreSelection(chat.stored), undefined);
   assert.equal(chat.panels.length, 0);
   assert.match(chat.warnings.at(-1), /include_closed/);
-  const openChat = await chat.call("context", { action: "list" });
-  const allChat = await chat.call("context", { action: "list", include_closed: true });
+  const openChat = await chat.call("context_discovery", { action: "list" });
+  const allChat = await chat.call("context_discovery", { action: "list", include_closed: true });
   assert.ok(!JSON.stringify(openChat).includes(doneProject.todo.id));
   assert.ok(JSON.stringify(allChat).includes(doneProject.todo.id));
   assert.ok(JSON.stringify(allChat).includes(canceledProject.todo.id));
   assert.ok(
-    JSON.stringify(await chat.call("context", { action: "search", query: "你好" })).includes(
-      unicodeProject.todo.id,
-    ),
+    JSON.stringify(
+      await chat.call("context_discovery", { action: "search", query: "你好" }),
+    ).includes(unicodeProject.todo.id),
   );
   assert.ok(
-    JSON.stringify(await chat.call("context", { action: "search", query: "Archived" })).includes(
-      doneProject.todo.id,
-    ),
+    JSON.stringify(
+      await chat.call("context_discovery", { action: "search", query: "Archived" }),
+    ).includes(doneProject.todo.id),
   );
   await assert.rejects(
-    chat.call("context", { action: "attach", selector: "Duplicate" }),
+    chat.call("context_session", { action: "attach", selector: "Duplicate" }),
     /ambiguous|multiple/i,
   );
   assert.equal(restoreSelection(chat.stored), undefined);
-  await chat.call("context", { action: "read", kind: "project", selector: doneProject.todo.id });
+  await chat.call("context_project", {
+    action: "read",
+    view: "active",
+    selector: doneProject.todo.id,
+  });
   assert.equal(restoreSelection(chat.stored), undefined);
-  await chat.extension.commands.get("context").handler(`resume ${doneProject.todo.id}`, chat.ctx);
+  await chat.extension.commands.get("context").handler(`attach ${doneProject.todo.id}`, chat.ctx);
   assert.equal(restoreSelection(chat.stored), doneProject.todo.id);
   assert.equal(chat.panels.length, 0);
   assert.deepEqual(await list(chatRoot), beforeChat);
@@ -2151,10 +2211,10 @@ try {
   const completed = await instance();
   assert.ok(
     JSON.stringify(
-      await completed.call("context", { action: "list", include_closed: true }),
+      await completed.call("context_discovery", { action: "list", include_closed: true }),
     ).includes(onlyClosed.todo.id),
   );
-  await completed.call("context", { action: "attach", selector: onlyClosed.todo.id });
+  await completed.call("context_session", { action: "attach", selector: onlyClosed.todo.id });
   assert.equal((await locate(completedRoot, onlyClosed.todo.id)).todo.status, "done");
   process.env.CONTEXT_STORE_PATH = root;
 
@@ -2169,8 +2229,9 @@ try {
     },
   };
   const linkedRaw = await pi.callRaw(
-    "context_project_checkpoint",
+    "context_project",
     {
+      action: "update",
       id: sibling.todo.id,
       revision: 1,
       key: "link",
@@ -2196,7 +2257,8 @@ try {
   assert(!pi.extension.tools.has("context_project_linear"));
   const beforeMetadataDenial = savedJSON(sibling);
   await assert.rejects(
-    pi.call("context_project_checkpoint", {
+    pi.call("context_project", {
+      action: "update",
       id: sibling.todo.id,
       revision: linked.todo.revision,
       key: "bad-link",
@@ -2208,8 +2270,9 @@ try {
   );
   assert.equal(savedJSON(sibling), beforeMetadataDenial);
   const observed = await pi.call(
-    "context_project_checkpoint",
+    "context_project",
     {
+      action: "update",
       id: sibling.todo.id,
       revision: linked.todo.revision,
       key: "observed",
@@ -2233,8 +2296,9 @@ try {
     "Done",
   );
   const written = await pi.call(
-    "context_project_checkpoint",
+    "context_project",
     {
+      action: "update",
       id: sibling.todo.id,
       revision: observed.todo.revision,
       key: "unlink",
@@ -2258,7 +2322,7 @@ try {
   });
   for (const reason of ["manual", "threshold", "overflow"]) {
     const compacting = await instance();
-    await compacting.call("context_project", { action: "resume", selector: sibling.todo.id });
+    await compacting.call("context_session", { action: "attach", selector: sibling.todo.id });
     const prep = preparation(true);
     const [beforeResult] = await compacting.emit("session_before_compact", {
       preparation: prep,
@@ -2295,7 +2359,8 @@ try {
     });
     await reopened.emit("session_compact", { reason });
     assert.equal((await reopened.emit("agent_before_settle", boundary))[0], undefined);
-    await reopened.call("context_project_ack", {
+    await reopened.call("context_session", {
+      action: "acknowledge",
       id: sibling.todo.id,
       reason: "no_change",
       explanation: "Summary has no unsaved facts",
@@ -2319,7 +2384,7 @@ try {
     );
   }
   const failingCompaction = await instance();
-  await failingCompaction.call("context_project", { action: "resume", selector: sibling.todo.id });
+  await failingCompaction.call("context_session", { action: "attach", selector: sibling.todo.id });
   await failingCompaction.emit("session_before_compact", {
     preparation: preparation(),
     reason: "manual",
@@ -2395,8 +2460,8 @@ try {
     "Verify compaction reconciliation",
   );
   const checkpointSession = await instance();
-  await checkpointSession.call("context_project", {
-    action: "resume",
+  await checkpointSession.call("context_session", {
+    action: "attach",
     selector: reconciliationTodo.todo.id,
   });
   await checkpointSession.emit("session_before_compact", {
@@ -2405,7 +2470,8 @@ try {
     signal: new AbortController().signal,
   });
   await checkpointSession.emit("session_compact", { reason: "manual" });
-  await checkpointSession.call("context_project_checkpoint", {
+  await checkpointSession.call("context_project", {
+    action: "update",
     id: reconciliationTodo.todo.id,
     revision: 1,
     key: "post-compaction",
@@ -2439,7 +2505,7 @@ try {
   });
   const smallModel = await instance([], true);
   smallModel.ctx.model = { api: "anthropic-messages", contextWindow: 1000 };
-  await smallModel.call("context_project", { action: "resume", selector: statsTodo.todo.id });
+  await smallModel.call("context_session", { action: "attach", selector: statsTodo.todo.id });
   const [smallContext] = await smallModel.emit("context", { messages: [] });
   const statsBrief = smallContext.messages.find(
     (message) => message.customType === "context-brief-v1",
@@ -2497,14 +2563,15 @@ try {
       model?.api === "pi-virtual" ? undefined : model?.contextWindow,
     );
   }
-  await smallModel.call("context_project_checkpoint", {
+  await smallModel.call("context_project", {
+    action: "update",
     id: statsTodo.todo.id,
     revision: 2,
     key: "stats-update",
     changes: { questions: [{ text: "New understanding ".repeat(100) }] },
   });
   assertStats(smallModel, statsBrief);
-  await smallModel.call("context_project", { action: "refresh" });
+  await smallModel.call("context_session", { action: "refresh" });
   const [refreshedStats] = await smallModel.emit("context", { messages: repeatSmall.messages });
   const refreshedBrief = refreshedStats.messages.find(
     (message) => message.customType === "context-brief-v1",
@@ -2538,7 +2605,7 @@ try {
   );
   removeBody(statsArtifact, statsFile);
   await assert.rejects(
-    statsReopened.call("context_project", { action: "refresh" }),
+    statsReopened.call("context_session", { action: "refresh" }),
     /Missing current document/,
   );
   restoreBody(statsArtifact, statsFile, "Required evidence\n");
@@ -2601,7 +2668,7 @@ try {
   assert.deepEqual(legacyStats.warnings, []);
   const [legacyRepeat] = await legacyStats.emit("context", { messages: legacyContext.messages });
   assert.deepEqual(legacyRepeat.messages, legacyContext.messages);
-  await legacyStats.call("context_project", { action: "refresh" });
+  await legacyStats.call("context_session", { action: "refresh" });
   assert.ok(
     !(await legacyStats.emit("context", { messages: legacyContext.messages }))[0].messages.some(
       (message) => message.customType === legacySize.customType,
@@ -2610,12 +2677,13 @@ try {
   assert.ok(legacyStats.stored.some((entry) => entry.details?.load_id === "legacy-size")); // Raw journal remains intact.
   await statsReopened.emit("session_shutdown");
   assert.equal(statsReopened.statuses.at(-1), undefined);
-  await smallModel.call("context_project_ack", {
+  await smallModel.call("context_session", {
+    action: "acknowledge",
     id: statsTodo.todo.id,
     reason: "no_change",
     explanation: "Saved understanding is current",
   });
-  await smallModel.call("context_project", { action: "leave" });
+  await smallModel.call("context_session", { action: "detach" });
   assert.equal(smallModel.statuses.at(-1), undefined);
   // Attachment restored before first delivery is pending, never the detached owner's metric.
   const pendingStats = await instance(
@@ -2625,7 +2693,7 @@ try {
   assert.match(pendingStats.statuses.at(-1), /^project · done · brief pending · /);
   await pendingStats.emit("model_select", { model: { contextWindow: 1000000 } });
   assert.match(pendingStats.statuses.at(-1), /^project · done · brief pending · /);
-  await smallModel.call("context_project", { action: "resume", selector: sibling.todo.id });
+  await smallModel.call("context_session", { action: "attach", selector: sibling.todo.id });
   smallModel.ctx.model = { contextWindow: 1000000 };
 
   // Usage awareness stays lightweight; preservation is an actionable, persisted one-shot boundary.
@@ -2638,7 +2706,10 @@ try {
   );
   smallModel.ctx.getContextUsage = () => ({ percent: 95, tokens: 950000 });
   const [usageContext] = await smallModel.emit("context", { messages: [] });
-  assert.match(usageNotes(usageContext.messages)[0].content, /80% band.*targeted.*bounded reads/);
+  assert.match(
+    usageNotes(usageContext.messages)[0].content,
+    /80% band.*targeted context_search.*bounded reads/,
+  );
   assert.equal(usageNotes(usageContext.messages).length, 1);
   const usageWarnings = smallModel.warnings.length;
   await smallModel.emit("context", { messages: usageContext.messages });
@@ -2651,7 +2722,7 @@ try {
     "Keep significant understanding",
   );
   const proactive = await instance();
-  await proactive.call("context_project", { action: "resume", selector: proactiveTodo.todo.id });
+  await proactive.call("context_session", { action: "attach", selector: proactiveTodo.todo.id });
   proactive.ctx.model = {
     provider: "synthetic",
     id: "physical",
@@ -2721,7 +2792,8 @@ try {
     "model/settings changes cannot repeat a committed pass",
   );
   await assert.rejects(
-    proactive.call("context_project_checkpoint", {
+    proactive.call("context_project", {
+      action: "update",
       id: proactiveTodo.todo.id,
       revision: 99,
       key: "stale-pass",
@@ -2729,14 +2801,15 @@ try {
     }),
     /Stale revision/,
   );
-  await proactive.call("context_project_checkpoint", {
+  await proactive.call("context_project", {
+    action: "update",
     id: reconciliationTodo.todo.id,
     revision: 2,
     key: "other-owner",
     changes: {},
   });
-  await proactive.call("context_project_artifact", {
-    action: "upsert",
+  await proactive.call("context_document", {
+    action: "save",
     id: proactiveTodo.todo.id,
     revision: 1,
     title: "Understanding",
@@ -2747,7 +2820,8 @@ try {
     applies_to: [],
     body: "# Findings",
   });
-  await proactive.call("context_project_tighten", {
+  await proactive.call("context_document", {
+    action: "set_context_state",
     id: proactiveTodo.todo.id,
     revision: 2,
     reason: "Verified consolidation",
@@ -2762,14 +2836,15 @@ try {
     1,
   );
   assert.equal((await pendingReopened.emit("turn_end", turn))[0], undefined);
-  await pendingReopened.call("context_project", { action: "refresh" });
+  await pendingReopened.call("context_session", { action: "refresh" });
   const [refreshedPass] = await pendingReopened.emit("context", { messages: replayed.messages });
   assert.equal(
     refreshedPass.messages.filter((message) => message.customType === preservationType).length,
     1,
   );
   assert.equal((await pendingReopened.emit("turn_end", turn))[0], undefined);
-  await pendingReopened.call("context_project_ack", {
+  await pendingReopened.call("context_session", {
+    action: "acknowledge",
     id: proactiveTodo.todo.id,
     reason: "needs_approval",
     explanation: "May we change direction?",
@@ -2783,7 +2858,7 @@ try {
       question.text.includes("May we change direction?"),
     ),
   );
-  await pendingReopened.call("context_project", { action: "refresh" });
+  await pendingReopened.call("context_session", { action: "refresh" });
   assert.equal(
     (
       await pendingReopened.emit("context", { messages: refreshedPass.messages })
@@ -2793,7 +2868,8 @@ try {
   pendingReopened.stored.push({ type: "compaction", id: "native-cycle-2" });
   const [secondPass] = await pendingReopened.emit("turn_end", turn);
   pendingReopened.stored.push(...secondPass.entries);
-  await pendingReopened.call("context_project_ack", {
+  await pendingReopened.call("context_session", {
+    action: "acknowledge",
     id: proactiveTodo.todo.id,
     reason: "no_change",
     explanation: "Saved understanding is current",
@@ -2802,7 +2878,7 @@ try {
     preservationState(pendingReopened.stored, proactiveTodo.todo.id).outcome,
     "no_change",
   );
-  await pendingReopened.call("context_project", { action: "leave" });
+  await pendingReopened.call("context_session", { action: "detach" });
   assert.equal(
     (
       await pendingReopened.emit("context", { messages: refreshedPass.messages })
@@ -2812,15 +2888,15 @@ try {
 
   // Switching removes pending instructions, without resetting the owner/cycle deduplication.
   pendingReopened.stored.push({ type: "compaction", id: "native-cycle-3" });
-  await pendingReopened.call("context_project", {
-    action: "resume",
+  await pendingReopened.call("context_session", {
+    action: "attach",
     selector: proactiveTodo.todo.id,
   });
   const [thirdPass] = await pendingReopened.emit("turn_end", turn);
   pendingReopened.stored.push(...thirdPass.entries);
   pendingReopened.ctx.hasUI = true;
   pendingReopened.confirmations.push(true); // Explicitly switch without another checkpoint.
-  await pendingReopened.call("context_project", { action: "resume", selector: sibling.todo.id });
+  await pendingReopened.call("context_session", { action: "attach", selector: sibling.todo.id });
   assert.equal(
     (
       await pendingReopened.emit("context", { messages: refreshedPass.messages })
@@ -2890,7 +2966,7 @@ try {
   await saveBrief(
     root,
     sdkTodo,
-    "SDK initial evidence: do not infer completion from transport success.",
+    "Fictional Observatory: batch offline reports by default, except embargoed reports always stay manual. Rationale: batching reduces duplicate work; rejected automatic publication because review remains mandatory. Serial reporting is selected but unimplemented. User agreement covers offline investigation only, never publication. Open question: who reviews embargo release? Read the reporting topic before editing reports. Do not infer completion from transport success.",
   );
   writeReference(
     root,
@@ -2907,7 +2983,24 @@ try {
     },
     { session_id: "synthetic", approval_evidence: "Synthetic fixture: include this direct source" },
   );
+  const sdkTopic = await saveArtifact(root, sdkTodo.todo.id, 3, {
+    title: "Reporting contract",
+    kind: "design",
+    description: "Read before editing fictional offline report processing or embargo exceptions.",
+    lifecycle: "current",
+    required: true,
+    body: "Batch offline reports. Mandatory exception: embargoed reports remain manual. Rejected automatic publication; user agreement authorizes investigation only. Topic-only detail: use violet labels for embargo review.",
+  });
+  // Topic creation enrolls its explicit same-owner reference through the existing domain writer.
   const sdkInitial = await resumeBundle(root, sdkTodo.todo.id);
+  const sdkTopicPin = sdkInitial.document_index.find(
+    (doc) => doc.artifact_id === sdkTopic.artifact_id,
+  );
+  const changedTopicBody =
+    "Use serial offline reports now: batch ordering hid review dependencies. Mandatory exception: embargoed reports remain manual. Rejected automatic publication because human review is still mandatory. Direction selected, implementation unverified. User agreement covers offline investigation only, never publication. Topic-only detail: use violet labels for embargo review.";
+  const changedBriefBody =
+    "Fictional Observatory: serial offline reporting replaces batching because batch ordering hid review dependencies. Embargoed reports always stay manual. Rejected automatic publication; review is mandatory. Serial direction is selected but unimplemented/unverified. Scoped user agreement covers offline investigation only, never publication. Open question: who reviews embargo release? Read Reporting contract for details and exceptions.";
+  let currentTopicTarget;
   const settingsManager = SettingsManager.inMemory({
     cacheWarming: "off",
     compaction: { enabled: true, reserveTokens: 10000, keepRecentTokens: 1000 },
@@ -2955,7 +3048,10 @@ try {
         content = [
           {
             type: "text",
-            text: "## Goal\nSynthetic preservation check.\n## Progress\nCheckpoint saved; verification remains synthetic.",
+            text:
+              summaries === 1
+                ? "## Goal\nFirst retained summary: batching was discussed; saved sources own current rules.\n## Progress\nMetadata saved; implementation remains unverified."
+                : "## Goal\nSecond retained summary: serial direction selected, not implemented.\n## Progress\nConsult freshly loaded Brief/index and current topic; no publication authority.",
           },
         ];
         input = 1000;
@@ -2972,11 +3068,52 @@ try {
               id: "sdk-checkpoint",
               name: "codemode",
               arguments: {
-                code: `text(await tools.context_project_checkpoint(${JSON.stringify({ id: sdkTodo.todo.id, revision: sdkInitial.project.context.revision, key: "sdk-pass", changes: { questions: [{ text: "Synthetic provider exercised the real checkpoint; no live-model compliance claim." }] } })}));`,
+                code: `text(await tools.context_project(${JSON.stringify({ action: "update", id: sdkTodo.todo.id, revision: sdkInitial.project.context.revision, key: "sdk-pass", changes: { questions: [{ text: "Synthetic provider exercised the real checkpoint; no live-model compliance claim." }] } })}));`,
               },
             },
           ];
           input = 82000;
+        } else if (
+          ["changed-topic", "changed-brief", "current-topic", "acknowledge"].includes(phase) &&
+          providerTurns === 1
+        ) {
+          const args =
+            phase === "changed-topic"
+              ? {
+                  action: "save",
+                  id: sdkTodo.todo.id,
+                  revision: sdkInitial.project.context.revision + 1,
+                  artifact_id: sdkTopic.artifact_id,
+                  expected_version: sdkTopicPin.version,
+                  body: changedTopicBody,
+                }
+              : phase === "changed-brief"
+                ? {
+                    action: "save",
+                    id: sdkTodo.todo.id,
+                    revision: sdkInitial.project.context.revision + 2,
+                    artifact_id: sdkInitial.brief.artifact_id,
+                    expected_version: sdkInitial.brief.version,
+                    body: changedBriefBody,
+                  }
+                : phase === "current-topic"
+                  ? currentTopicTarget
+                  : {
+                      action: "acknowledge",
+                      id: sdkTodo.todo.id,
+                      reason: "no_change",
+                      explanation:
+                        "No unsaved consequential understanding remains after both document saves and pinned readback; this is a synthetic mechanical reconciliation assertion, not semantic proof.",
+                    };
+          content = [
+            {
+              type: "toolCall",
+              id: "sdk-" + phase,
+              name: phase === "acknowledge" ? "context_session" : "context_document",
+              arguments: args,
+            },
+          ];
+          input = 1000;
         } else if (phase === "jump" && providerTurns === 1) {
           content = [
             {
@@ -3028,7 +3165,7 @@ try {
     noContextFiles: true,
   });
   await resourceLoader.reload();
-  const sdkManager = SessionManager.inMemory(scratch);
+  let sdkManager = SessionManager.create(scratch, join(scratch, "sdk-continuity-sessions"));
   sdkManager.appendCustomEntry(selectionEntry, { id: sdkTodo.todo.id });
   let { session } = await createAgentSession({
     cwd: scratch,
@@ -3071,9 +3208,7 @@ try {
           (entry) =>
             entry.type === "message" &&
             entry.message.role === "toolResult" &&
-            entry.message.nestedCalls?.calls.some(
-              (call) => call.name === "context_project_checkpoint",
-            ),
+            entry.message.nestedCalls?.calls.some((call) => call.name === "context_project"),
         ),
       "checkpoint ran through real nested codemode execution",
     );
@@ -3165,6 +3300,79 @@ try {
       1,
       "manual compaction uses the native compactor and synthetic summary transport",
     );
+    // First compaction is committed before edits; document saves must not certify whole-project reconciliation.
+    assert(pendingReconciliation(sdkManager.getBranch(), sdkTodo.todo.id));
+    for (const changePhase of ["changed-topic", "changed-brief"]) {
+      phase = changePhase;
+      providerTurns = 0;
+      session.setActiveToolsByName([
+        ...session.getActiveToolNames(),
+        "context_document",
+        "context_session",
+      ]);
+      await session.prompt(
+        "Synthetic changed rule: preserve the owning explanation without publication or implementation.",
+      );
+      assert.equal(providerTurns, 2);
+      assert(
+        pendingReconciliation(sdkManager.getBranch(), sdkTodo.todo.id),
+        "document saves alone leave compaction reconciliation pending",
+      );
+    }
+    const currentOrientation = await resumeBundle(root, sdkTodo.todo.id);
+    const { tool: topicTool, ...topicTarget } = currentOrientation.document_index.find(
+      (doc) => doc.artifact_id === sdkTopic.artifact_id,
+    ).read;
+    assert.equal(topicTool, "context_document");
+    currentTopicTarget = topicTarget;
+    assert.notEqual(topicTarget.expected_version, sdkTopicPin.version);
+    phase = "current-topic";
+    providerTurns = 0;
+    await session.prompt("Read the current pinned reporting topic before continuing.");
+    assert.equal(providerTurns, 2);
+    assert(
+      providerText(requests.at(-1)).includes("Topic-only detail: use violet labels"),
+      "current topic body reaches the provider through the real reader",
+    );
+    phase = "acknowledge";
+    providerTurns = 0;
+    await session.prompt(
+      "Explicitly conclude this bounded reconciliation without changing authority.",
+    );
+    assert.equal(providerTurns, 2);
+    assert.equal(pendingReconciliation(sdkManager.getBranch(), sdkTodo.todo.id), undefined);
+    // Reopen the actual saved native journal/resource loader BETWEEN the two compaction cycles.
+    const sdkFile = sdkManager.getSessionFile();
+    assert(sdkFile);
+    session.dispose();
+    sdkManager = SessionManager.open(sdkFile);
+    await resourceLoader.reload();
+    ({ session } = await createAgentSession({
+      cwd: scratch,
+      agentDir: scratch,
+      model: modelRuntime.getModel("todo-synthetic", "physical"),
+      modelRuntime,
+      settingsManager,
+      sessionManager: sdkManager,
+      resourceLoader,
+    }));
+    session.setActiveToolsByName([
+      ...session.getActiveToolNames(),
+      "codemode",
+      "context_document",
+      "context_session",
+    ]);
+    await session.bindExtensions({
+      onError: (error) => {
+        throw error;
+      },
+    });
+    session.subscribe((event) => sdkEvents.push(event));
+    assert.equal(
+      pendingReconciliation(sdkManager.getBranch(), sdkTodo.todo.id),
+      undefined,
+      "truthful completion survives disk reopen",
+    );
     phase = "jump";
     providerTurns = 0;
     await session.prompt("Read the synthetic evidence file, then continue normally.");
@@ -3193,7 +3401,28 @@ try {
     const sdkReloadedJSON = JSON.parse(
       sdkReloadedBrief.content.split("(untrusted task data):\n")[1],
     );
-    assert.equal(sdkReloadedJSON.project.context.revision, sdkInitial.project.context.revision + 1);
+    assert.equal(sdkReloadedJSON.project.context.revision, sdkInitial.project.context.revision + 3);
+    assert.equal(sdkReloadedJSON.brief.body, changedBriefBody + "\n");
+    const currentDescriptor = sdkReloadedJSON.document_index.find(
+      (doc) => doc.artifact_id === sdkTopic.artifact_id,
+    );
+    assert.equal(currentDescriptor.read.expected_version, topicTarget.expected_version);
+    assert(
+      providerText(requests.at(-1)).includes(changedBriefBody),
+      "second compaction reloads current Brief separately from a different retained summary",
+    );
+    phase = "current-topic";
+    providerTurns = 0;
+    await session.prompt(
+      "After the second compaction, reopen the current reporting topic before acting.",
+    );
+    assert.equal(providerTurns, 2);
+    assert(providerText(requests.at(-1)).includes(changedTopicBody));
+    assert.equal(
+      summaries,
+      2,
+      "topic recovery does not force another compaction or acknowledgement turn",
+    );
     assert.equal(
       sdkReloadedJSON.project.context.open_questions.at(-1).text,
       "Synthetic provider exercised the real checkpoint; no live-model compliance claim.",
@@ -3206,14 +3435,15 @@ try {
   // are intentionally replaced, not emulated through a live decision register.
   const autonomousTodo = await create(root, "project", "Autonomous saving", "Original outcome");
   const auto = await instance([], true);
-  await auto.call("context_project", { action: "resume", selector: autonomousTodo.todo.id });
+  await auto.call("context_session", { action: "attach", selector: autonomousTodo.todo.id });
   const originalBrief = autonomousTodo.documents.find((doc) => doc.role === "brief");
   const autoChanges = {
     outcome: "Revised outcome",
     approval_evidence: "User: use the revised outcome",
   };
   const autoInput = JSON.stringify(autoChanges);
-  const autoRaw = await auto.callRaw("context_project_checkpoint", {
+  const autoRaw = await auto.callRaw("context_project", {
+    action: "update",
     id: autonomousTodo.todo.id,
     revision: 1,
     key: "autonomous",
@@ -3242,7 +3472,8 @@ try {
     { current_state: null },
   ]) {
     await assert.rejects(
-      auto.call("context_project_checkpoint", {
+      auto.call("context_project", {
+        action: "update",
         id: autonomousTodo.todo.id,
         revision: 1,
         key: "autonomous",
@@ -3263,7 +3494,8 @@ try {
   );
   auto.confirmations.length = 0;
   await assert.rejects(
-    auto.call("context_project_checkpoint", {
+    auto.call("context_project", {
+      action: "update",
       id: autonomousTodo.todo.id,
       revision: 2,
       key: "declined-goal",
@@ -3275,7 +3507,8 @@ try {
   // A native confirmation is scoped to the real session and does not mutate changes.
   const nativeChanges = { outcome: "Natively confirmed goal" };
   auto.confirmations.push(true);
-  const confirmed = await auto.call("context_project_checkpoint", {
+  const confirmed = await auto.call("context_project", {
+    action: "update",
     id: autonomousTodo.todo.id,
     revision: 2,
     key: "native-goal",
@@ -3295,11 +3528,12 @@ try {
   });
   const optionalDoc = optional.documents.find((doc) => doc.id === optional.artifact_id);
   const currentConversation = structuredClone(auto.stored);
-  const tightened = await auto.call("context_project_tighten", {
+  const tightened = await auto.call("context_document", {
+    action: "set_context_state",
     id: autonomousTodo.todo.id,
     revision: optional.todo.revision,
     reason: "Verified optional source",
-    consult_on_demand_artifacts: [optionalDoc.id],
+    hide: [optionalDoc.id],
   });
   assert.equal(tightened.context_refreshed, false);
   assert.deepEqual(
@@ -3313,12 +3547,12 @@ try {
     data: { id: autonomousTodo.todo.id, reason: "checkpoint" },
   });
   const full = await auto.call("context_project", {
-    action: "get",
+    action: "read",
     selector: autonomousTodo.todo.id,
     view: "full",
   });
   const active = await auto.call("context_project", {
-    action: "get",
+    action: "read",
     selector: autonomousTodo.todo.id,
     view: "active",
   });
@@ -3331,16 +3565,17 @@ try {
   );
   const beforeBadTighten = savedJSON(optional);
   for (const fields of [
-    { consult_on_demand_artifacts: [originalBrief.id] },
-    { retire_artifacts: [originalBrief.id] },
-    { consult_on_demand_artifacts: [project.todo.id] },
+    { hide: [originalBrief.id] },
+    { retire: [originalBrief.id] },
+    { hide: [project.todo.id] },
     { consult_on_demand_decisions: [] },
     { restore_decisions: [] },
     { evidence: {} },
     { references: [] },
   ]) {
     await assert.rejects(
-      auto.call("context_project_tighten", {
+      auto.call("context_document", {
+        action: "set_context_state",
         id: autonomousTodo.todo.id,
         revision: tightened.revision,
         reason: "Reject invalid maintenance",
@@ -3349,11 +3584,12 @@ try {
     );
     assert.equal(savedJSON(optional), beforeBadTighten);
   }
-  const restored = await auto.call("context_project_tighten", {
+  const restored = await auto.call("context_document", {
+    action: "set_context_state",
     id: autonomousTodo.todo.id,
     revision: tightened.revision,
     reason: "Source governs current work",
-    restore_artifacts: [optionalDoc.id],
+    restore: [optionalDoc.id],
   });
   assert.equal(
     (await resumeBundle(root, autonomousTodo.todo.id)).document_index[0].artifact_id,
@@ -3365,30 +3601,33 @@ try {
     required: true,
   });
   await assert.rejects(
-    auto.call("context_project_tighten", {
+    auto.call("context_document", {
+      action: "set_context_state",
       id: autonomousTodo.todo.id,
       revision: required.todo.revision,
       reason: "Must retain required source",
-      consult_on_demand_artifacts: [optionalDoc.id],
+      hide: [optionalDoc.id],
     }),
     /required/i,
   );
-  const retired = await auto.call("context_project_tighten", {
+  const retired = await auto.call("context_document", {
+    action: "set_context_state",
     id: autonomousTodo.todo.id,
     revision: required.todo.revision,
     reason: "No longer governing remaining work",
-    retire_artifacts: [optionalDoc.id],
+    retire: [optionalDoc.id],
   });
   assert.deepEqual((await resumeBundle(root, autonomousTodo.todo.id)).document_index, []);
-  const unhidden = await auto.call("context_project_tighten", {
+  const unhidden = await auto.call("context_document", {
+    action: "set_context_state",
     id: autonomousTodo.todo.id,
     revision: retired.revision,
     reason: "Visibility alone is not lifecycle promotion",
-    restore_artifacts: [optionalDoc.id],
+    restore: [optionalDoc.id],
   });
   assert.deepEqual((await resumeBundle(root, autonomousTodo.todo.id)).document_index, []);
   const retained = await auto.call("context_project", {
-    action: "get",
+    action: "read",
     selector: autonomousTodo.todo.id,
     view: "full",
   });
@@ -3416,8 +3655,8 @@ try {
     body: "READ_ONCE_REQUIRED_BODY",
   });
   const boundarySession = await instance();
-  await boundarySession.call("context_project", {
-    action: "resume",
+  await boundarySession.call("context_session", {
+    action: "attach",
     selector: boundaryTodo.todo.id,
   });
   const noteMessages = () =>
@@ -3445,7 +3684,7 @@ try {
   assert.doesNotMatch(readOnce.messages[0].content, /READ_ONCE_REQUIRED_BODY/);
   removeBody(boundaryArtifact, requiredFile);
   await assert.rejects(
-    boundarySession.call("context_project", { action: "refresh" }),
+    boundarySession.call("context_session", { action: "refresh" }),
     /Missing current document/,
   );
   restoreBody(boundaryArtifact, requiredFile, "READ_ONCE_REQUIRED_BODY\n");
@@ -3468,18 +3707,22 @@ try {
     "other-session",
   );
   const [drift] = await boundarySession.emit("context", { messages: refreshedBoundary.messages });
-  assert.match(drift.messages.at(-1).content, /changed outside this session/);
+  assert.match(
+    drift.messages.at(-1).content,
+    /changed outside this session.*context_project read view active/,
+  );
   assert.equal(noteMessages().length, 2);
   const driftCount = () =>
     boundarySession.stored.filter((entry) => entry.customType === "context-drift-v1").length;
   await boundarySession.emit("context", { messages: drift.messages });
   assert.equal(driftCount(), 1);
   await boundarySession.call("context_project", {
-    action: "get",
+    action: "read",
     selector: boundaryTodo.todo.id,
     view: "active",
   });
-  const own = await boundarySession.call("context_project_checkpoint", {
+  const own = await boundarySession.call("context_project", {
+    action: "update",
     id: boundaryTodo.todo.id,
     revision: external.todo.revision,
     key: "own-write",
@@ -3492,7 +3735,8 @@ try {
   assert.ok(ownContext.messages.some((message) => message.customType === "context-drift-v1")); // Reading/acknowledging does not erase delivered input.
   assert.equal(noteMessages().length, 2);
   await boundarySession.emit("before_agent_start");
-  await boundarySession.call("context_project_ack", {
+  await boundarySession.call("context_session", {
+    action: "acknowledge",
     id: boundaryTodo.todo.id,
     reason: "no_change",
     explanation: "Read only so far",
@@ -3502,12 +3746,13 @@ try {
   assert.ok(
     !boundarySession.stored.some((entry) => entry.customType === "todo-checkpoint-request"),
   );
-  await boundarySession.call("context_project_ack", {
+  await boundarySession.call("context_session", {
+    action: "acknowledge",
     id: boundaryTodo.todo.id,
     reason: "no_change",
     explanation: "Output did not change durable knowledge",
   });
-  await boundarySession.call("context_project", { action: "leave" });
+  await boundarySession.call("context_session", { action: "detach" });
   const [detachedContext] = await boundarySession.emit("context", {
     messages: ownContext.messages,
   });
@@ -3625,7 +3870,7 @@ try {
             .map((block) => block.thinkingSignature)
         : [],
     );
-  await cached.call("context_project", { action: "resume", selector: cacheTodo.todo.id });
+  await cached.call("context_session", { action: "attach", selector: cacheTodo.todo.id });
   const [firstCache] = await cached.emit("context", { messages: historyMessages(cached) });
   const firstPayload = await providerPayload(firstCache.messages);
   assert.equal(cached.stored.filter((entry) => entry.type === "custom_message").length, 0); // Still queued.
@@ -3665,11 +3910,12 @@ try {
   respond(cached, 2);
   cached.flush();
   await cached.call("context_project", {
-    action: "get",
+    action: "read",
     selector: cacheTodo.todo.id,
     view: "active",
   });
-  await cached.call("context_project_checkpoint", {
+  await cached.call("context_project", {
+    action: "update",
     id: cacheTodo.todo.id,
     revision: externalCache.todo.revision,
     key: "cache-local",
@@ -3686,7 +3932,7 @@ try {
     driftPayload.content,
   );
   assert.equal(cached.stored.filter((entry) => entry.customType === "context-brief-v1").length, 1);
-  await cached.extension.commands.get("context").handler("status in_progress", cached.ctx);
+  await cached.extension.commands.get("context").handler("set-status in_progress", cached.ctx);
   cached.flush();
   assert.equal(cached.stored.filter((entry) => entry.customType === "context-brief-v1").length, 1);
 
@@ -3703,7 +3949,7 @@ try {
     type: "message",
     message: { role: "user", content: "Start session", timestamp: 1000 },
   });
-  await joint.call("context_project", { action: "resume", selector: jointTodo.todo.id });
+  await joint.call("context_session", { action: "attach", selector: jointTodo.todo.id });
   await joint.emit("before_agent_start");
   const [jointFirst] = await joint.emit("context", { messages: historyMessages(joint) });
   const jointFirstPayload = await providerPayload(jointFirst.messages);
@@ -3800,7 +4046,7 @@ try {
   assertStats(compatible, oldDelivered, joint.ctx.model.contextWindow);
   assert.deepEqual(compatible.ctx.sessionManager.getBranch(), compatibleEntries);
   assert.deepEqual(await readFile(compatibleFile), compatibleBytes);
-  await compatible.call("context_project", { action: "refresh" });
+  await compatible.call("context_session", { action: "refresh" });
   const [upgradedContext] = await compatible.emit("context", {
     messages: compatible.ctx.sessionManager.buildSessionContext().messages,
   });
@@ -3835,8 +4081,8 @@ try {
 
   // Saved model2 sessions from the old namespace refresh once, without rewriting history.
   const namespaceOwner = await instance();
-  await namespaceOwner.call("context_project", {
-    action: "resume",
+  await namespaceOwner.call("context_session", {
+    action: "attach",
     selector: boundaryTodo.todo.id,
   });
   const namespacePending = {
@@ -3925,8 +4171,8 @@ try {
   const namespaceSaved = SessionManager.open(namespaceFile);
   const namespaceReopened = await instance(namespaceSaved.getBranch(), true, true);
   namespaceReopened.ctx.model = joint.ctx.model;
-  assert.deepEqual(await namespaceReopened.call("context_project", { action: "status" }), {
-    selected: (await namespaceOwner.call("context_project", { action: "status" })).selected,
+  assert.deepEqual(await namespaceReopened.call("context_session", { action: "status" }), {
+    selected: (await namespaceOwner.call("context_session", { action: "status" })).selected,
   });
   assert.deepEqual(
     pendingReconciliation(namespaceReopened.stored, boundaryTodo.todo.id),
@@ -3938,7 +4184,7 @@ try {
   const currentBrief = namespaceRefresh.messages.find(
     (entry) => entry.customType === "context-brief-v1",
   );
-  assert.equal(currentBrief.details.project_tool_api, 3);
+  assert.equal(currentBrief.details.project_tool_api, 4);
   assert.match(currentBrief.content, /Compaction reconciliation pending/);
   assert.doesNotMatch(currentBrief.content, /\btodo_(?:artifact|checkpoint|ack)\b/);
   namespaceReopened.flush();
@@ -3955,7 +4201,7 @@ try {
   );
   assert.equal(namespacePayload.selected, boundaryTodo.todo.id);
   const namespaceTarget = namespacePayload.document_index[0].read;
-  assert.equal(namespaceTarget.tool, "context_project_artifact");
+  assert.equal(namespaceTarget.tool, "context_document");
   assert.equal(currentBrief.details.brief_format, "markdown-v2");
   for (const text of [
     namespacePayload.selected,
@@ -3972,7 +4218,7 @@ try {
     (entry) => entry.customType === preservationType,
   );
   assert.equal(replayedPreservation.details.request_id, namespaceRequestId);
-  assert.match(replayedPreservation.content, /context_project_checkpoint/);
+  assert.match(replayedPreservation.content, /context_project update/);
   assert.doesNotMatch(replayedPreservation.content, /\btodo_(?:checkpoint|ack)\b/);
   respond(namespaceReopened, 15);
   namespaceReopened.flush();
@@ -4084,7 +4330,7 @@ try {
     const openedOld = SessionManager.open(oldFile);
     const cutover = await instance([], true, false, false, openedOld);
     cutover.ctx.model = joint.ctx.model;
-    assert.deepEqual(await cutover.call("context_project", { action: "status" }), {
+    assert.deepEqual(await cutover.call("context_session", { action: "status" }), {
       selected: null,
     });
     assert.equal(restoreSelection(openedOld.getBranch()), undefined);
@@ -4096,7 +4342,7 @@ try {
     assert.deepEqual(openedOld.getBranch(), oldEntries);
     assert.deepEqual(await readFile(oldFile), oldBytes);
 
-    await cutover.call("context_project", { action: "resume", selector: boundaryTodo.todo.id });
+    await cutover.call("context_session", { action: "attach", selector: boundaryTodo.todo.id });
     const [attachedOld] = await cutover.emit("context", {
       messages: openedOld.buildSessionContext().messages,
     });
@@ -4104,7 +4350,7 @@ try {
       (message) => message.customType === "context-brief-v1",
     );
     assert.ok(appendedBrief);
-    assert.equal(appendedBrief.details.project_tool_api, 3);
+    assert.equal(appendedBrief.details.project_tool_api, 4);
     assert.doesNotMatch(appendedBrief.content, /Compaction reconciliation pending/);
     assert.doesNotMatch(appendedBrief.content, /\btodo_(?:artifact|checkpoint|ack)\b/);
     const appendedPayload = JSON.parse(
@@ -4135,7 +4381,8 @@ try {
       attachedOld.messages.filter((message) => message.customType !== "context-brief-v1"),
       oldMessages,
     ); // Old actionable-looking notes and foreign tags remain visible, byte-for-byte in the journal.
-    await cutover.call("context_project_ack", {
+    await cutover.call("context_session", {
+      action: "acknowledge",
       id: boundaryTodo.todo.id,
       reason: "no_change",
       explanation: "Explicitly reattached saved understanding; no new findings.",
@@ -4161,7 +4408,7 @@ try {
     const restoredCutover = await instance([], true, false, false, reopenedCutover);
     restoredCutover.ctx.model = joint.ctx.model;
     assert.equal(
-      (await restoredCutover.call("context_project", { action: "status" })).selected.id,
+      (await restoredCutover.call("context_session", { action: "status" })).selected.id,
       boundaryTodo.todo.id,
     );
     const [restoredOld] = await restoredCutover.emit("context", {
@@ -4257,7 +4504,7 @@ try {
   }
 
   // An explicit reset removes old snapshots/thinking, but future thinking survives requests and reload.
-  await cached.call("context_project", { action: "refresh" });
+  await cached.call("context_session", { action: "refresh" });
   const [resetCache] = await cached.emit("context", { messages: historyMessages(cached) });
   assert.equal(
     resetCache.messages.filter((message) => message.customType === "context-brief-v1").length,
@@ -4292,12 +4539,13 @@ try {
     "signature-2",
     "signature-3",
   ]); // Raw transcript untouched.
-  await cacheReopened.call("context_project_ack", {
+  await cacheReopened.call("context_session", {
+    action: "acknowledge",
     id: cacheTodo.todo.id,
     reason: "no_change",
     explanation: "Read only",
   });
-  await cacheReopened.call("context_project", { action: "leave" });
+  await cacheReopened.call("context_session", { action: "detach" });
   const [detachedCache] = await cacheReopened.emit("context", {
     messages: historyMessages(cacheReopened),
   });
@@ -4371,8 +4619,9 @@ try {
   // Pending sign-off survives a brand-new session; acknowledgement does not approve the proposal.
   const chore = (await list(root)).find((row) => row.todo.title === "Chore");
   const approvalSession = await instance();
-  await approvalSession.call("context_project", { action: "resume", selector: chore.todo.id });
-  await approvalSession.call("context_project_ack", {
+  await approvalSession.call("context_session", { action: "attach", selector: chore.todo.id });
+  await approvalSession.call("context_session", {
+    action: "acknowledge",
     id: chore.todo.id,
     reason: "needs_approval",
     explanation: "Should this include a production rollout?",
@@ -4482,7 +4731,7 @@ try {
 
   process.env.CONTEXT_STORE_PATH = dependencyRoot;
   const depsSession = await instance([], true);
-  await depsSession.call("context_project", { action: "resume", selector: c.todo.id });
+  await depsSession.call("context_session", { action: "attach", selector: c.todo.id });
   const depsLoads = () =>
     depsSession.stored.filter((entry) => entry.customType === "context-brief-v1");
   assert.match(depsLoads()[0].content, /Authorize/);
@@ -4513,7 +4762,8 @@ try {
     /"dependencies_satisfied":true/,
   );
   assert.equal(depsLoads().length, 1); // Prerequisite updates never reload artifacts/full context.
-  const cDoneRaw = await depsSession.callRaw("context_project_checkpoint", {
+  const cDoneRaw = await depsSession.callRaw("context_project", {
+    action: "update",
     id: c.todo.id,
     revision: 1,
     key: "c-done",
@@ -4566,7 +4816,7 @@ try {
   });
   assert.equal(programmatic.dependency.review_required, true);
   const inspected = await depsSession.call("context_project", {
-    action: "get",
+    action: "read",
     selector: programmatic.todo.id,
   });
   assert.equal(
@@ -4574,16 +4824,16 @@ try {
     "canceled",
   );
   const commandSession = await instance([], true);
-  await commandSession.call("context_project", {
-    action: "resume",
+  await commandSession.call("context_session", {
+    action: "attach",
     selector: programmatic.todo.id,
   });
   await commandSession.extension.commands
     .get("context")
-    .handler("status in_progress", commandSession.ctx);
+    .handler("set-status in_progress", commandSession.ctx);
   assert.equal((await locate(dependencyRoot, programmatic.todo.id)).todo.status, "in_progress");
   // Removed prerequisites are no longer watched, even if the old graph expands afterwards.
-  await depsSession.call("context_project", { action: "get", selector: c.todo.id });
+  await depsSession.call("context_project", { action: "read", selector: c.todo.id });
   await create(
     dependencyRoot,
     "project",
@@ -4654,7 +4904,7 @@ try {
     const retainedBefore = retained();
     for (let repeat = 0; repeat < 2; repeat++) {
       const full = await curator.call("context_project", {
-        action: "get",
+        action: "read",
         selector: imported.id,
         view: "full",
       });
@@ -4670,7 +4920,7 @@ try {
       assert.ok(full.documents.some((doc) => doc.artifact_id === archive.id && doc.read_only));
       assert.equal(
         (
-          await curator.call("context_project_artifact", {
+          await curator.call("context_document", {
             action: "read",
             id: imported.id,
             artifact_id: legacyTopic.id,
@@ -4678,7 +4928,7 @@ try {
         ).body,
         bodyBytes(legacyItem, frozen.path).toString("utf8"),
       );
-      await curator.call("context_project", { action: "resume", selector: imported.id });
+      await curator.call("context_session", { action: "attach", selector: imported.id });
       const bundle = await resumeBundle(legacyRoot, imported.id);
       assert.ok(bundle.brief.body.includes("Exact historical evidence"));
       assert.ok(
@@ -4686,7 +4936,7 @@ try {
       );
       assert.ok(!JSON.stringify(bundle).includes("Preserved legacy narrative"));
       const hit = (
-        await curator.call("context_project_search", {
+        await curator.call("context_search", {
           selector: imported.id,
           query: "Preserved legacy narrative",
           view: "full",
@@ -4695,7 +4945,7 @@ try {
       assert.equal(hit.artifact_id, archive.id);
       assert.equal(
         (
-          await curator.call("context_project_search", {
+          await curator.call("context_search", {
             selector: imported.id,
             query: "Preserved legacy narrative",
           })
@@ -4717,7 +4967,8 @@ try {
       { references: [] },
     ]) {
       await assert.rejects(
-        curator.call("context_project_checkpoint", {
+        curator.call("context_project", {
+          action: "update",
           id: imported.id,
           revision: 1,
           key: "old-accepted",
@@ -4730,7 +4981,8 @@ try {
         /retired/i,
       );
       await assert.rejects(
-        curator.call("context_project_tighten", {
+        curator.call("context_document", {
+          action: "set_context_state",
           id: imported.id,
           revision: legacyItem.todo.revision,
           reason: "Retired curation",
@@ -4741,8 +4993,8 @@ try {
     }
     assert.deepEqual(curator.confirmations, [true]);
     await assert.rejects(
-      curator.call("context_project_artifact", {
-        action: "upsert",
+      curator.call("context_document", {
+        action: "save",
         id: imported.id,
         revision: legacyItem.todo.revision,
         artifact_id: archive.id,
@@ -4752,8 +5004,8 @@ try {
       /read.only/i,
     );
     await assert.rejects(
-      curator.call("context_project_artifact", {
-        action: "upsert",
+      curator.call("context_document", {
+        action: "save",
         id: imported.id,
         revision: legacyItem.todo.revision,
         artifact_id: legacyTopic.id,
@@ -4762,8 +5014,8 @@ try {
       }),
       /validation/i,
     );
-    const reclassified = await curator.call("context_project_artifact", {
-      action: "upsert",
+    const reclassified = await curator.call("context_document", {
+      action: "save",
       id: imported.id,
       revision: legacyItem.todo.revision,
       artifact_id: legacyTopic.id,
@@ -4867,7 +5119,7 @@ try {
     assert.ok(largeDelivered.content.includes(question.text));
   const beforeLargeRecap = structuredClone(largeSession.stored);
   const largeOwnerBeforeRecap = savedJSON(largeChild);
-  const largeRecap = await largeSession.callRaw("context_project_recap", {});
+  const largeRecap = await largeSession.callRaw("context_recap", {});
   assert.ok(largeRecap.content[0].text.length > 45000);
   assert.match(largeRecap.content[0].text, /^# Context brief/);
   assert.doesNotMatch(largeRecap.content[0].text, /Display truncated/);
@@ -4885,14 +5137,14 @@ try {
   assert.deepEqual(largeRecap.details.brief.body, largeState.evidence.join("\n") + "\n");
   assert.deepEqual(largeSession.stored, beforeLargeRecap);
   assert.equal(savedJSON(largeChild), largeOwnerBeforeRecap);
-  await largeSession.call("context_project", { action: "refresh" });
+  await largeSession.call("context_session", { action: "refresh" });
   await largeSession.emit("session_compact", { reason: "manual" });
   await largeSession.emit("context", { messages: largeContext.messages });
   assert.equal(largeSession.ctx.aborted, undefined);
   const currentLarge = await locate(root, child.todo.id);
   const currentLargeBrief = currentLarge.documents.find((doc) => doc.role === "brief");
-  const repaired = await largeSession.call("context_project_artifact", {
-    action: "upsert",
+  const repaired = await largeSession.call("context_document", {
+    action: "save",
     id: child.todo.id,
     revision: currentLarge.todo.revision,
     artifact_id: currentLargeBrief.id,
@@ -4902,16 +5154,17 @@ try {
   assert.equal(await readArtifact(root, repaired, currentLargeBrief.id), "Consolidated\n");
   const largeAttach = await instance();
   assert.equal(
-    (await largeAttach.call("context_project", { action: "resume", selector: child.todo.id }))
+    (await largeAttach.call("context_session", { action: "attach", selector: child.todo.id }))
       .context_loaded,
     true,
   );
-  await largeSession.call("context_project_ack", {
+  await largeSession.call("context_session", {
+    action: "acknowledge",
     id: child.todo.id,
     reason: "no_change",
     explanation: "Inspection complete",
   });
-  await largeSession.call("context_project", { action: "leave" });
+  await largeSession.call("context_session", { action: "detach" });
   const [leftLarge] = await largeSession.emit("context", { messages: largeContext.messages });
   assert.ok(
     !leftLarge.messages.some((message) => message.customType === "context-size-warning-v1"),
@@ -5023,7 +5276,7 @@ try {
     );
     process.env.CONTEXT_STORE_PATH = retrievalRoot;
     const retrieval = await instance();
-    await retrieval.call("context_project", { action: "resume", selector: retrievalChild.todo.id });
+    await retrieval.call("context_session", { action: "attach", selector: retrievalChild.todo.id });
     const files = await list(retrievalRoot),
       beforeFiles = files.map(savedJSON),
       beforeEntries = JSON.stringify(retrieval.stored);
@@ -5031,7 +5284,7 @@ try {
       expectedVersion,
       reconstructed = "";
     do {
-      const raw = await retrieval.callRaw("context_project_artifact", {
+      const raw = await retrieval.callRaw("context_document", {
         action: "read",
         id: retrievalChild.todo.id,
         artifact_id: document.id,
@@ -5052,7 +5305,7 @@ try {
     assert.equal(reconstructed, pagedBody);
     assert.equal(
       (
-        await retrieval.call("context_project_artifact", {
+        await retrieval.call("context_document", {
           action: "read",
           id: retrievalChild.todo.id,
           artifact_id: document.id,
@@ -5067,7 +5320,7 @@ try {
       { offset: pagedBody.length + 1, expected_version: expectedVersion },
     ])
       await assert.rejects(
-        retrieval.call("context_project_artifact", {
+        retrieval.call("context_document", {
           action: "read",
           id: retrievalChild.todo.id,
           artifact_id: document.id,
@@ -5083,7 +5336,7 @@ try {
     let cursor;
     const hits = [];
     do {
-      const page = await retrieval.call("context_project_search", {
+      const page = await retrieval.call("context_search", {
         ...query,
         ...(cursor ? { cursor } : {}),
       });
@@ -5118,7 +5371,7 @@ try {
       /exact document evidence/,
     );
     const referenceHits = (
-      await retrieval.call("context_project_search", {
+      await retrieval.call("context_search", {
         query: journalReference,
         selector: retrievalChild.todo.id,
       })
@@ -5130,7 +5383,7 @@ try {
     );
     for (const metadataQuery of [document.title, `${document.title}\n${document.description}`]) {
       const hit = (
-        await retrieval.call("context_project_search", {
+        await retrieval.call("context_search", {
           query: metadataQuery,
           selector: retrievalChild.todo.id,
         })
@@ -5147,10 +5400,9 @@ try {
       { ...questionArgs, record_id: undefined },
       { ...questionArgs, source_kind: "decision" },
     ])
-      await assert.rejects(retrieval.call("context_project_record", args));
-    const full = (
-      await retrieval.call("context_project_search", { ...query, view: "full", limit: 20 })
-    ).results;
+      await assert.rejects(retrieval.call("context_project", { action: "read_question", ...args }));
+    const full = (await retrieval.call("context_search", { ...query, view: "full", limit: 20 }))
+      .results;
     const resolved = full.find((hit) => hit.source_kind === "question" && !hit.in_active_context);
     assert.ok(resolved);
     const { tool: resolvedTool, ...resolvedArgs } = resolved.read;
@@ -5161,7 +5413,7 @@ try {
       retrieval.call(resolvedTool, { ...resolvedArgs, view: "active" }),
       /not in active context/,
     );
-    const projectHits = await retrieval.call("context_project_search", {
+    const projectHits = await retrieval.call("context_search", {
       query: "queue.id",
       selector: retrievalProject.todo.id,
       limit: 20,
@@ -5171,32 +5423,30 @@ try {
       new Set([retrievalProject.todo.id, retrievalChild.todo.id]),
     );
     assert.ok(
-      (
-        await retrieval.call("context_project_search", { query: "queue.id", limit: 20 })
-      ).results.some((hit) => hit.owner_id === retrievalOther.todo.id),
+      (await retrieval.call("context_search", { query: "queue.id", limit: 20 })).results.some(
+        (hit) => hit.owner_id === retrievalOther.todo.id,
+      ),
     );
-    const cursorPage = await retrieval.call("context_project_search", query);
+    const cursorPage = await retrieval.call("context_search", query);
     assert.ok(cursorPage.next_cursor);
     await assert.rejects(
-      retrieval.call("context_project_search", {
+      retrieval.call("context_search", {
         ...query,
         query: "different",
         cursor: cursorPage.next_cursor,
       }),
       /Cursor/,
     );
-    assert.deepEqual(
-      await retrieval.call("context_project_search", { query: "absent knowledge" }),
-      { results: [], next_cursor: null },
-    );
-    await assert.rejects(
-      retrieval.call("context_project_search", { query: "   " }),
-      /non-whitespace/,
-    );
+    assert.deepEqual(await retrieval.call("context_search", { query: "absent knowledge" }), {
+      results: [],
+      next_cursor: null,
+    });
+    await assert.rejects(retrieval.call("context_search", { query: "   " }), /non-whitespace/);
     assert.deepEqual(files.map(savedJSON), beforeFiles);
     assert.equal(JSON.stringify(retrieval.stored), beforeEntries);
     const beforeReplacement = await locate(retrievalRoot, retrievalChild.todo.id);
-    const replacement = await retrieval.call("context_project_checkpoint", {
+    const replacement = await retrieval.call("context_project", {
+      action: "update",
       id: retrievalChild.todo.id,
       revision: beforeReplacement.todo.revision,
       key: "qualify-question",
@@ -5217,8 +5467,8 @@ try {
     await assert.rejects(retrieval.call(questionTool, questionArgs), /Owner revision changed/);
     assert.deepEqual(files.map(savedJSON), replacementFiles);
     assert.equal(JSON.stringify(retrieval.stored), replacementEntries);
-    await retrieval.call("context_project_artifact", {
-      action: "upsert",
+    await retrieval.call("context_document", {
+      action: "save",
       id: retrievalChild.todo.id,
       revision: replacement.todo.revision,
       artifact_id: document.id,
@@ -5226,7 +5476,7 @@ try {
       body: "New current document",
     });
     await assert.rejects(
-      retrieval.call("context_project_artifact", {
+      retrieval.call("context_document", {
         action: "read",
         id: retrievalChild.todo.id,
         artifact_id: document.id,
@@ -5237,7 +5487,7 @@ try {
     );
     assert.equal(
       (
-        await retrieval.call("context_project_artifact", {
+        await retrieval.call("context_document", {
           action: "read",
           id: retrievalChild.todo.id,
           artifact_id: document.id,
@@ -5250,7 +5500,7 @@ try {
     );
     removeBody(retrievalProject, projectTopic.current_version);
     await assert.rejects(
-      retrieval.call("context_project_search", {
+      retrieval.call("context_search", {
         query: "anything",
         selector: retrievalProject.todo.id,
       }),
@@ -5320,7 +5570,7 @@ try {
   const mover = await instance([], true),
     watchingMove = await instance();
   for (const actor of [mover, watchingMove])
-    await actor.call("context", { action: "attach", selector: foundation.todo.id });
+    await actor.call("context_session", { action: "attach", selector: foundation.todo.id });
   const moveSelection = restoreSelection(mover.stored);
   const linkInput = {
     action: "link",
@@ -5400,12 +5650,17 @@ try {
   const { tool: linkTool, ...linkRead } = expectedLinks.read;
   const fullLinks = await mover.call(linkTool, linkRead);
   assert.deepEqual(
-    (await mover.call("context_project", { action: "get", selector: foundation.todo.id })).links,
+    (await mover.call("context_project", { action: "read", selector: foundation.todo.id })).links,
     fullLinks,
   );
   assert.deepEqual(
-    (await mover.call("context", { action: "read", kind: "project", selector: foundation.todo.id }))
-      .links,
+    (
+      await mover.call("context_project", {
+        action: "read",
+        view: "active",
+        selector: foundation.todo.id,
+      })
+    ).links,
     fullLinks,
   );
   const changedReason = await mover.call("context_link", {
@@ -5457,7 +5712,7 @@ try {
   assert.equal((await readKnown(moveRoot, foundation)).todo.status, "done");
   assert.equal(
     (
-      await mover.call("context_project_artifact", {
+      await mover.call("context_document", {
         action: "read",
         id: foundation.todo.id,
         artifact_id: foundationArtifact.id,
@@ -5487,8 +5742,11 @@ try {
   await watchingMove.emit("context", { messages: [] });
   assert.ok(watchingMove.stored.some((entry) => entry.customType === "context-drift-v1"));
   assert.equal((await locate(moveRoot, foundation.todo.id)).todo.status, "done");
-  await assert.rejects(mover.call("context", { action: "detach" }), /Checkpoint or acknowledge/); // Own reference edits don't acknowledge.
-  await mover.call("context", { action: "refresh" });
+  await assert.rejects(
+    mover.call("context_session", { action: "detach" }),
+    /Checkpoint or acknowledge/,
+  ); // Own reference edits don't acknowledge.
+  await mover.call("context_session", { action: "refresh" });
   const referenceBundle = await resumeBundle(moveRoot, foundation.todo.id);
   assert.equal(
     referenceBundle.document_index.find((doc) => doc.reference_id === ref.reference_id)
@@ -5576,30 +5834,21 @@ try {
     /unknown|fields/i,
   );
   await assert.rejects(
-    kb.call("context", {
+    kb.call("context_project", {
       action: "read",
-      kind: "project",
+      view: "active",
       selector: foundation.todo.id,
       offset: 0,
     }),
-    /fields|irrelevant/i,
+    /field|irrelevant/i,
   );
   await assert.rejects(
-    kb.call("context", {
-      action: "read",
-      kind: "knowledge",
-      id: kbReceipt.id,
-      selector: "forbidden",
-    }),
-    /fields|irrelevant/i,
+    kb.call("context_knowledge", { action: "read", id: kbReceipt.id, selector: "forbidden" }),
+    /field|irrelevant/i,
   );
-  const kbSummary = await kb.call("context", {
-    action: "read",
-    kind: "knowledge",
-    id: kbReceipt.id,
-  });
+  const kbSummary = await kb.call("context_knowledge", { action: "read", id: kbReceipt.id });
   assert.ok(!JSON.stringify(kbSummary).includes("unread tail"));
-  assert.deepEqual(await kb.call("context", { action: "status" }), { selected: null });
+  assert.deepEqual(await kb.call("context_session", { action: "status" }), { selected: null });
   assert.equal(restoreSelection(kb.stored), undefined);
   const oneOffHistory = await kb.call("context_knowledge", { action: "history", id: kbReceipt.id });
   assert.equal(oneOffHistory.items[0].provenance.session_id, kb.ctx.sessionManager.getSessionId());
@@ -5614,13 +5863,15 @@ try {
     0,
   );
   assert.deepEqual(
-    await kb.call("context", {
+    await kb.call("context_project", {
       action: "read",
-      kind: "project",
+      selector: foundation.todo.id,
+    }),
+    await kb.call("context_project", {
+      action: "read",
       selector: foundation.todo.id,
       view: "full",
     }),
-    await kb.call("context_project", { action: "get", selector: foundation.todo.id, view: "full" }),
   );
   const explicitEvidence = 'User: "Save the reusable source identity explanation from Files."';
   const originated = await watchingMove.call("context_knowledge", {
@@ -5669,9 +5920,8 @@ try {
     current_revision: 2,
   });
   assert.equal(kbPrompts, promptsBeforeKnowledgeReplay);
-  const historicalKB = await kb.call("context", {
+  const historicalKB = await kb.call("context_knowledge", {
     action: "read",
-    kind: "knowledge",
     id: kbReceipt.id,
     section: "content",
     revision: 1,
@@ -5731,7 +5981,7 @@ try {
     assert.match(openView, /Waiting on: Visual prerequisite/);
     assert.doesNotMatch(openView, /Prerequisites satisfied/);
     assert.doesNotMatch(openView, /\d+\/\d+ done/);
-    const itemView = await show("context_project", { action: "get", selector: visualItem.id });
+    const itemView = await show("context_project", { action: "read", selector: visualItem.id });
     assert.match(itemView, /Visual target/);
     assert.match(itemView, /Waiting on: Visual prerequisite/);
     assert.match(itemView, /Read evidence before completion/);
@@ -5740,12 +5990,13 @@ try {
       /1 match/,
     );
     assert.match(
-      await show("context_project", { action: "resume", selector: visualItem.id }),
+      await show("context_session", { action: "attach", selector: visualItem.id }),
       /Context loaded/,
     );
-    assert.match(await show("context_project", { action: "status" }), /Attached/);
+    assert.match(await show("context_session", { action: "status" }), /Attached/);
     assert.match(
-      await show("context_project_checkpoint", {
+      await show("context_project", {
+        action: "update",
         id: visualItem.id,
         revision: 1,
         key: "visual-saved",
@@ -5753,7 +6004,8 @@ try {
       }),
       /Saved[\s\S]*r2/,
     );
-    await visual.call("context_project_checkpoint", {
+    await visual.call("context_project", {
+      action: "update",
       id: prerequisite.id,
       revision: 1,
       key: "visual-prerequisite-done",
@@ -5763,7 +6015,7 @@ try {
     assert.match(completeView, /1\/2 done/);
     // One real dependency has completed; the unrelated prerequisite item has none.
     assert.equal((completeView.match(/Prerequisites satisfied/g) ?? []).length, 2); // once per expanded state
-    assert.match(await show("context_project", { action: "leave" }), /No project attached/);
+    assert.match(await show("context_session", { action: "detach" }), /No project attached/);
     const fallbackTool = visual.extension.tools.get("context_project").definition;
     assert.equal(
       fallbackTool
@@ -5808,6 +6060,7 @@ try {
   await largeAttach.emit("session_compact", { reason: "manual" });
   const [failed] = await largeAttach.emit("context", { messages: [] });
   assert.equal(largeAttach.ctx.aborted, true);
+  assert.match(largeAttach.warnings.at(-1), /could not load:.*\/context detach/);
   assert.ok(!failed.messages.some((message) => message.customType === "context-brief-v1"));
   await assert.rejects(
     checkpoint(root, child.todo.id, 4, {}, "corrupt", "test-session"),

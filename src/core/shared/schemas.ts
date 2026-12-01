@@ -129,30 +129,38 @@ const knowledgeFieldsSchema = obj({
 });
 
 export const toolSchemas = {
-  context: obj(
+  context_session: obj(
     {
-      action: enumOf(["status", "list", "search", "read", "attach", "refresh", "detach"]),
+      action: enumOf(["status", "attach", "refresh", "detach", "acknowledge"]),
+      selector: str(),
+      id,
+      reason: enumOf(["no_change", "needs_approval"]),
+      explanation: str(1000),
+    },
+    ["action"],
+  ),
+  context_discovery: obj(
+    {
+      action: enumOf(["list", "search"]),
       kind: enumOf(["project", "knowledge", "all"]),
       include_closed: { type: "boolean" },
-      limit: { type: "integer", minimum: 1, maximum: 12000 },
+      limit: { type: "integer", minimum: 1, maximum: 50 },
       cursor: str(6000),
       query: str(),
       scope_project_id: id,
       view: enumOf(["active", "full"]),
-      selector: str(),
+    },
+    ["action"],
+  ),
+  context_knowledge: obj(
+    {
+      action: enumOf(["list", "read", "create", "update", "review", "supersede", "history"]),
       id: str(200),
       section: enumOf(["summary", "content"]),
       revision,
       offset: { type: "integer", minimum: 0 },
       expected_version: str(300),
-    },
-    ["action"],
-  ),
-
-  context_knowledge: obj(
-    {
-      action: enumOf(["create", "update", "review", "supersede", "history"]),
-      id: str(200),
+      include_closed: { type: "boolean" },
       expected_revision: revision,
       fields: knowledgeFieldsSchema,
       origin: obj({ project_id: id, artifact_id: id, artifact_version: str(300) }, ["project_id"]),
@@ -175,12 +183,11 @@ export const toolSchemas = {
       change_note: str(),
       key: str(200),
       approval_evidence: str(),
-      limit: { type: "integer", minimum: 1, maximum: 50 },
+      limit: { type: "integer", minimum: 1, maximum: 12000 },
       cursor: str(6000),
     },
     ["action"],
   ),
-
   context_link: obj(
     {
       action: enumOf([
@@ -216,7 +223,7 @@ export const toolSchemas = {
 
   context_project: obj(
     {
-      action: enumOf(["status", "list", "search", "get", "create", "resume", "refresh", "leave"]),
+      action: enumOf(["list", "search", "read", "create", "update", "read_question"]),
       query: str(),
       status: enumOf(statuses),
       selector: str(),
@@ -227,13 +234,19 @@ export const toolSchemas = {
       parent: str(),
       include_done: { type: "boolean" },
       depends_on: { type: "array", items: id, maxItems: 100, uniqueItems: true },
+      id,
+      revision,
+      key: str(200),
+      changes: changesSchema,
+      expected_revision: revision,
+      record_id: id,
+      offset: { type: "integer", minimum: 0 },
+      limit: { type: "integer", minimum: 1, maximum: PAGE_CHARS },
     },
     ["action"],
   ),
-
-  context_project_recap: obj({}),
-
-  context_project_search: obj(
+  context_recap: obj({}),
+  context_search: obj(
     {
       query: str(),
       selector: str(),
@@ -244,64 +257,9 @@ export const toolSchemas = {
     ["query"],
   ),
 
-  context_project_record: obj(
+  context_document: obj(
     {
-      id,
-      expected_revision: revision,
-      source_kind: {
-        ...enumOf(["evidence", "reference", "decision", "question"]),
-        description:
-          "Question-only reads; retired evidence/reference/decision values always reject with source-archive guidance",
-      },
-      index: { type: "integer", minimum: 0 },
-      record_id: id,
-      view: enumOf(["active", "full"]),
-      offset: { type: "integer", minimum: 0 },
-      limit: { type: "integer", minimum: 1, maximum: PAGE_CHARS },
-    },
-    ["id", "expected_revision", "source_kind"],
-  ),
-
-  context_project_checkpoint: obj(
-    {
-      id,
-      revision,
-      key: str(200),
-      changes: changesSchema,
-    },
-    ["id", "revision", "key", "changes"],
-  ),
-
-  context_project_tighten: obj(
-    {
-      id,
-      revision,
-      reason: str(),
-      consult_on_demand_decisions: retiredCurrentState,
-      consult_on_demand_artifacts: { type: "array", items: id, maxItems: 200, uniqueItems: true },
-      restore_decisions: retiredCurrentState,
-      restore_artifacts: { type: "array", items: id, maxItems: 200, uniqueItems: true },
-      evidence: retiredCurrentState,
-      current_state: retiredCurrentState,
-      decisions: retiredCurrentState,
-      references: retiredCurrentState,
-      retire_artifacts: { type: "array", items: id, maxItems: 200, uniqueItems: true },
-    },
-    ["id", "revision", "reason"],
-  ),
-
-  context_project_ack: obj(
-    {
-      id,
-      reason: enumOf(["no_change", "needs_approval"]),
-      explanation: str(1000),
-    },
-    ["id", "reason", "explanation"],
-  ),
-
-  context_project_artifact: obj(
-    {
-      action: enumOf(["read", "upsert"]),
+      action: enumOf(["read", "save", "set_context_state"]),
       id,
       revision,
       artifact_id: id,
@@ -326,6 +284,10 @@ export const toolSchemas = {
       offset: { type: "integer", minimum: 0 },
       limit: { type: "integer", minimum: 1, maximum: PAGE_CHARS },
       expected_version: str(),
+      reason: str(),
+      hide: { type: "array", items: id, maxItems: 200, uniqueItems: true },
+      restore: { type: "array", items: id, maxItems: 200, uniqueItems: true },
+      retire: { type: "array", items: id, maxItems: 200, uniqueItems: true },
     },
     ["action", "id"],
   ),

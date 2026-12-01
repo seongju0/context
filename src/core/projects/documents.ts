@@ -219,7 +219,7 @@ export function documentDescriptor(document: ProjectDocument) {
     applies_to: document.applies_to,
     read_only: document.role === "archive",
     read: {
-      tool: "context_project_artifact",
+      tool: "context_document",
       action: "read",
       id: document.owner_id,
       artifact_id: document.id,

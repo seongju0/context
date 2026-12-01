@@ -133,7 +133,7 @@ function kbSummary(entry: KnowledgeEntry) {
     revision: entry.revision,
     lifecycle: entry.lifecycle,
     replacement_id: entry.replacement_id,
-    read: { tool: "context", action: "read", kind: "knowledge", id: entry.id },
+    read: { tool: "context_knowledge", action: "read", id: entry.id },
   };
 }
 function entries(root: string): KnowledgeEntry[] {
@@ -159,7 +159,7 @@ export async function contextOperation(root: string, input: unknown) {
   const projectSummary = (row: (typeof rows)[number]) => ({
     kind: "project" as const,
     ...discoverySummary(row, titles),
-    read: { tool: "context", action: "read", kind: "project", selector: row.todo.id },
+    read: { tool: "context_project", action: "read", selector: row.todo.id, view: "active" },
   });
   const kind = input.kind ?? (input.action === "list" ? "project" : "all");
   if (input.action === "list") {
@@ -318,9 +318,8 @@ export async function contextOperation(root: string, input: unknown) {
           inactive_reasons: entry.lifecycle === "current" ? [] : ["superseded"],
           provenance: entry.provenance,
           read: {
-            tool: "context",
+            tool: "context_knowledge",
             action: "read",
-            kind: "knowledge",
             id: entry.id,
             section: "content",
             offset: Math.max(0, core - 80),

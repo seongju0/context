@@ -34,25 +34,28 @@ The library owns validation, revision checks, history, and transactional storage
 
 ## Tools available to the agent
 
-The Pi extension and the MCP server used by the Antigravity plugin expose the same 11 tools:
+The Pi extension and the MCP server used by the Antigravity plugin expose the same 8 tools:
 
-| Tool                         | Purpose                                                                                               |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `context`                    | Discover projects and reusable knowledge; attach, refresh, or detach a project.                       |
-| `context_project`            | Create, list, search, and inspect projects; manage attachment and prerequisites.                      |
-| `context_project_recap`      | Gather read-only grounding for a project status recap.                                                |
-| `context_project_search`     | Search project metadata, questions and enrolled document text.                                        |
-| `context_project_record`     | Read one saved question in bounded, revision-pinned pages.                                            |
-| `context_project_checkpoint` | Save metadata, questions, prerequisites and external links; outcome changes require consent.          |
-| `context_project_artifact`   | Read Brief/topic/source documents; maintain Brief/topics with strict version pins and anchored edits. |
-| `context_project_tighten`    | Maintain topic visibility through explicit hide/restore/retirement.                                   |
-| `context_project_ack`        | Record that reconciliation needs no change, or that approval is needed.                               |
-| `context_knowledge`          | Explicitly create and maintain reusable knowledge, including review, supersession, and history.       |
-| `context_link`               | Maintain internal associations and required-context references.                                       |
+| Tool | Actions / purpose |
+| --- | --- |
+| `context_project` | list, search, read (full by default), create, update metadata, read_question |
+| `context_session` | status, attach, refresh, detach, acknowledge reconciliation |
+| `context_document` | read, save Brief/topics, set_context_state with hide/restore/retire arrays |
+| `context_discovery` | Paged list/search across projects/knowledge/all; best hit per entity |
+| `context_search` | Individually paged project-memory hits, including multiple passages per owner |
+| `context_recap` | Read-only saved grounding for attached-project recap |
+| `context_knowledge` | list, read, create, update, review, supersede, history |
+| `context_link` | Associations and required-context references; existing actions unchanged |
 
 The tools advertise their parameter schemas and permission requirements to the agent. Pi also supplies the human-facing `/context` command; it is not another agent tool. Session tasks, session-history search, and subagent orchestration belong to separate extensions. External links are checkpoint metadata, not a provider-sync capability.
 
 Delegated children using the optional [scoped reader](src/pi/README.md#subagent-scoped-reader-boundary) receive only assigned, version-pinned artifact reads—not the full tool set. See the [Pi guide](src/pi/README.md), [Antigravity plugin guide](src/antigravity/README.md), and [MCP guide](src/mcp/README.md) for host-specific setup and lifecycle behavior, and the [core guide](src/core/README.md#maintaining-current-understanding) for an example of keeping saved understanding current.
+
+## Executable API4 cutover
+
+Only these eight tools execute; old names/actions are not aliases. Existing hard-coded callers must update. Client reload/reconnect and fresh orientation are separately coordinated adoption steps, not effects of editing this checkout. Pi refreshes marked API3 boundaries through its normal restore/request path; MCP clients must reload their tool catalog and call `context_session refresh`. Data schema, IDs, opaque version tokens, history, fixed worker grants and native journal labels are unchanged.
+
+A document save preserves that document, not project-wide reconciliation. After explicit reconciliation, use `context_session acknowledge` with `no_change` only when no unsaved consequential understanding remains (including after saves); `needs_approval` preserves an unresolved question, never approval. After compaction load current Brief/index and reopen relevant topics at current pins before acting. Mechanical synthetic tests do not prove semantic adherence or lossless continuity.
 
 ## Format and activation boundary
 

@@ -3,6 +3,7 @@
  * Distinct from `projects/project-search.ts`, which searches project-owned records and artifacts.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { contextOperation, validateContextInput } from "../discovery/discovery.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { withRead, withWrite } from "../shared/database.ts";
 import { requireId, validate } from "../projects/state.ts";
@@ -45,6 +46,8 @@ export type KnowledgeFields = Omit<Payload, "limits" | "sources"> & {
   sources?: SourceInput[];
 };
 export type KnowledgeInput =
+  | { action: "list"; include_closed?: boolean; limit?: number; cursor?: string }
+  | (KnowledgeReadInput & { action: "read" })
   | {
       action: "create";
       fields: KnowledgeFields;
@@ -138,6 +141,11 @@ export function validateKnowledgeId(value: unknown): asserts value is string {
 export function validateKnowledgeInput(input: unknown): asserts input is KnowledgeInput {
   object(input, [
     "action",
+    "section",
+    "revision",
+    "offset",
+    "expected_version",
+    "include_closed",
     "fields",
     "origin",
     "id",
@@ -173,10 +181,20 @@ export function validateKnowledgeInput(input: unknown): asserts input is Knowled
       "key",
       "approval_evidence",
     ],
+    list: ["include_closed", "limit", "cursor"],
+    read: ["id", "section", "revision", "offset", "limit", "expected_version"],
     history: ["id", "limit", "cursor"],
   };
   if (!allowed[input.action]) throw new Error("Invalid knowledge action");
   object(input, ["action", ...allowed[input.action]]);
+  if (input.action === "list") {
+    validateContextInput({ ...input, kind: "knowledge" });
+    return;
+  }
+  if (input.action === "read") {
+    validateKnowledgeRead(input);
+    return;
+  }
   if (input.action !== "create") validateKnowledgeId(input.id);
   if (input.action === "history") {
     if (
@@ -319,6 +337,8 @@ export function knowledgeOperation(
   signal?: AbortSignal,
 ) {
   validateKnowledgeInput(input);
+  if (input.action === "list") return contextOperation(root, { ...input, kind: "knowledge" });
+  if (input.action === "read") return readKnowledge(root, input);
   if (input.action === "history")
     return withRead(root, (db) => {
       const id = resolveKnowledgeId(db, input.id);
@@ -347,9 +367,8 @@ export function knowledgeOperation(
           provenance: entry.provenance,
           last_reviewed: entry.last_reviewed,
           read: {
-            tool: "context",
+            tool: "context_knowledge",
             action: "read",
-            kind: "knowledge",
             id,
             section: "content",
             revision: entry.revision,
@@ -506,7 +525,7 @@ function endpointSummary(db: DatabaseSync, kind: string, id: string) {
       lifecycle: entry.lifecycle,
       replacement_id: entry.replacement_id,
       revision: entry.revision,
-      read: { tool: "context", action: "read", kind, id },
+      read: { tool: "context_knowledge", action: "read", id },
     };
   }
   const row = db.prepare("SELECT document FROM owners WHERE id=?").get(id);
@@ -518,7 +537,7 @@ function endpointSummary(db: DatabaseSync, kind: string, id: string) {
     title: todo.title,
     status: todo.status,
     revision: todo.revision,
-    read: { tool: "context", action: "read", kind, selector: id },
+    read: { tool: "context_project", action: "read", selector: id, view: "active" },
   };
 }
 export function knowledgeLinks(db: DatabaseSync, id: string) {
@@ -694,9 +713,8 @@ export function readKnowledge(root: string, input: KnowledgeReadInput) {
       ...(page.next_offset !== null
         ? {
             read: {
-              tool: "context",
+              tool: "context_knowledge",
               action: "read",
-              kind: "knowledge",
               id,
               section: "content",
               ...(input.revision !== undefined ? { revision: input.revision } : {}),

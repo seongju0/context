@@ -5,10 +5,10 @@ description: Review and reversibly tighten visibility of the attached Context pr
 
 # Context Tighten
 
-1. Read the attached project with `context_project` (`action: "get"`, `view: "full"`).
-2. Only if verified progress makes topics redundant, call `context_project_tighten`:
+1. Read the attached project with `context_project` (`action: "read"`, `view: "full"`).
+2. Only if verified progress makes topics redundant, call `context_document action=set_context_state`:
    - Keep active rules, approvals, unresolved constraints, completion evidence, and governing research/design visible.
-   - Use `consult_on_demand_artifacts` / `restore_artifacts` for reversible topic visibility. Brief/archive cannot be hidden or retired; context refs belong to context_link.
-   - Retire artifacts (`retire_artifacts`) only when no longer governing remaining work, never automatically on merge.
+   - Use `hide` / `restore` for reversible topic visibility. Brief/archive cannot be hidden or retired; context refs belong to context_link.
+   - Retire artifacts (`retire`) only when no longer governing remaining work, never automatically on merge.
    - Restoring visibility does not promote a reference/superseded topic to current. Update prose with pinned document edits, not retired findings/decision/reference fields.
 3. Do not change project direction or begin further implementation. If no meaningful tightening is justified, explain briefly without writing.

@@ -113,7 +113,11 @@ try {
     toolCall: {
       id: "t0",
       name: "call_mcp_tool",
-      args: { ServerName: "context_context", ToolName: "context", Arguments: { action: "status" } },
+      args: {
+        ServerName: "context_context",
+        ToolName: "context_session",
+        Arguments: { action: "status" },
+      },
     },
   });
   assert.deepEqual(lazyMcpOut, {
@@ -126,7 +130,7 @@ try {
     transcriptPath: join(scratch, "transcript-2.jsonl"),
     cwd: workspace,
     hookEventName: "PreToolUse",
-    toolCall: { id: "t1", name: "mcp_context_context_project", args: { action: "status" } },
+    toolCall: { id: "t1", name: "mcp_context_context_session", args: { action: "status" } },
   });
   assert.deepEqual(preToolOut, {
     decision: "allow",
@@ -179,7 +183,7 @@ try {
     try {
       await client.connect(transport);
       const status = await client.callTool({
-        name: "context",
+        name: "context_session",
         arguments: { action: "status", _session_id: conversationId },
       });
       assert.equal(status.isError, undefined, `${label} status failed`);

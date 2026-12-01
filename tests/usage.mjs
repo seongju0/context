@@ -337,6 +337,89 @@ try {
   const knowledgeRead = inWindow.events.find((e) => e.tool === "context" && e.action === "read");
   assert.equal(knowledgeRead.attribution, "selected_project");
   assert.equal(knowledgeRead.requested_owner, "unknown");
+  // Current + historical actions share one read-only vocabulary, not executable aliases.
+  const vocabularyCases = [
+    ["context_project", { action: "get", selector: project }, project],
+    ["context_project", { action: "resume", selector: other }, "other"],
+    ...["status", "refresh", "leave"].map((action) => [
+      "context_project",
+      { action, selector: other },
+      "unknown",
+    ]),
+    ["context_project", { action: "read", selector: project }, project],
+    ["context_project", { action: "update", id: project }, project],
+    ["context_project", { action: "read_question", id: other }, "other"],
+    ["context_document", { action: "read", id: project }, project],
+    ["context_session", { action: "attach", selector: project }, project],
+    ["context_session", { action: "acknowledge", id: other }, "other"],
+    ["context_discovery", { action: "search", scope_project_id: project }, project],
+    ["context_search", { selector: other }, "other"],
+    ["context_knowledge", { action: "read", id: project }, "unknown"],
+    ["context_project_checkpoint", { id: project }, project],
+  ];
+  const vocabularyPath = join(scratch, "vocabulary-pi.jsonl");
+  const directVocabulary = vocabularyCases.map(([name, args], i) => call(`vocab-${i}`, name, args));
+  await jsonl(vocabularyPath, [
+    header("vocabulary"),
+    selection("vs", null, project, earlier),
+    assistant("va", "vs", directVocabulary),
+    entry("vr", "va", {
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: "vocab-0",
+        content: [],
+        nestedCalls: {
+          complete: true,
+          calls: vocabularyCases.map(([name, args], i) => ({
+            id: `nested-vocab-${i}`,
+            name: `mcp__context__${name}`,
+            arguments: args,
+            status: "ok",
+          })),
+        },
+      },
+    }),
+  ]);
+  const vocabularyPin = await pin(vocabularyPath);
+  const vocabularyAnalysis = analyze([vocabularyPin], ["--limit", "100"]);
+  for (const unit of ["direct_call", "nested_execution"]) {
+    const events = vocabularyAnalysis.events.filter((event) => event.unit === unit);
+    assert.equal(events.length, vocabularyCases.length);
+    for (const [i, [name, args, owner]] of vocabularyCases.entries()) {
+      assert.equal(events[i].tool, name);
+      assert.equal(events[i].action, args.action);
+      assert.equal(events[i].requested_owner, owner);
+    }
+  }
+  const vocabularyAgy = join(scratch, "vocabulary-agy.jsonl");
+  await jsonl(vocabularyAgy, [
+    {
+      step_index: 0,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      created_at: date,
+      tool_calls: vocabularyCases.map(([name, args]) => ({
+        name: "call_mcp_tool",
+        args: { ServerName: "context_context", ToolName: name, Arguments: args },
+      })),
+    },
+  ]);
+  const agyVocabulary = analyze(
+    [await pin(vocabularyAgy, "agy")],
+    ["--limit", "100"],
+  ).events.filter((event) => event.unit === "nested_context_attempt");
+  assert.equal(agyVocabulary.length, vocabularyCases.length);
+  for (const [i, [name, args, owner]] of vocabularyCases.entries()) {
+    assert.equal(agyVocabulary[i].tool, name);
+    assert.equal(agyVocabulary[i].action, args.action);
+    assert.equal(agyVocabulary[i].requested_owner, owner);
+  }
+  assert.equal(
+    (await pin(vocabularyPath)).sha256,
+    vocabularyPin.sha256,
+    "analytics never rewrite history",
+  );
   const missingParentPath = join(scratch, "missing-parent.jsonl");
   await jsonl(missingParentPath, [
     header("missing-parent"),

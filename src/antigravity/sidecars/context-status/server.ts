@@ -250,7 +250,7 @@ const INDEX_HTML = `<!doctype html>
 
       if (session.has_drift) {
         card.appendChild(
-          el("div", "banner", "⚠ External changes detected — run context refresh before relying on stale state."),
+          el("div", "banner", "⚠ External changes detected — run context_session refresh before relying on stale state."),
         );
       }
       return card;

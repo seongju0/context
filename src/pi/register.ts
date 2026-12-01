@@ -1,5 +1,5 @@
 /**
- * Pi extension registration: 11 Context tools, `/context` command, prompt-cache-stable
+ * Pi extension registration: 8 Context tools, `/context` command, prompt-cache-stable
  * brief anchoring, external drift detection, and compaction preservation hooks.
  */
 import { randomUUID } from "node:crypto";
@@ -12,6 +12,13 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { toolSchemas } from "../core/shared/schemas.ts";
+import { projectSetupGuidance } from "../core/shared/guidance.ts";
+import {
+  validateProjectInput,
+  validateDocumentInput,
+  validateSessionInput,
+} from "../core/projects/inputs.ts";
 import {
   applyChanges,
   needsApproval,
@@ -30,10 +37,10 @@ import {
   type Located,
 } from "../core/projects/storage.ts";
 import { readArtifactLines, readArtifactPage, saveArtifact } from "../core/projects/artifacts.ts";
-import { pageResult, PAGE_CHARS } from "../core/shared/retrieval.ts";
+import { pageResult } from "../core/shared/retrieval.ts";
 import { searchKnowledge } from "../core/projects/project-search.ts";
 import { readRecordPage } from "../core/projects/records.ts";
-import { tighten, type TighteningInput } from "../core/projects/tightening.ts";
+import { tighten } from "../core/projects/tightening.ts";
 import {
   projectReadView,
   guidance,
@@ -93,98 +100,7 @@ import {
   type CompactionMarker,
 } from "./compaction.ts";
 
-const PROJECT_TOOL_API = 3;
-const enumOf = (values: readonly string[]) => Type.String({ enum: [...values] });
-const str = (maxLength = 2000) => Type.String({ minLength: 1, maxLength });
-const id = Type.String({ pattern: "^[a-f0-9]{8}-[a-f0-9-]{27}$" });
-const revision = Type.Integer({ minimum: 1 });
-// Retired inputs reach the actionable domain diagnostic without executing old writes.
-const retiredCurrentState = Type.Optional(
-  Type.Unknown({ description: "RETIRED: use the Brief or owning topic" }),
-);
-const observationSchema = Type.Object(
-  {
-    status: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: "\\S" })),
-    status_type: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: "\\S" })),
-    observed_at: Type.Optional(Type.String({ format: "date-time" })),
-  },
-  { additionalProperties: false, minProperties: 1 },
-);
-const linkFields = {
-  url: Type.String({ minLength: 1, maxLength: 2000, format: "uri" }),
-  label: Type.String({ minLength: 1, maxLength: 300, pattern: "\\S" }),
-  kind: enumOf(["tracking", "reference"]),
-  coverage: Type.Optional(enumOf(["whole", "partial"])),
-  observation: Type.Optional(observationSchema),
-};
-const externalLinksSchema = Type.Object(
-  {
-    add: Type.Optional(
-      Type.Array(
-        Type.Union([
-          Type.Object(
-            { ...linkFields, kind: enumOf(["tracking"]), coverage: enumOf(["whole", "partial"]) },
-            { additionalProperties: false },
-          ),
-          Type.Object(
-            {
-              url: linkFields.url,
-              label: linkFields.label,
-              kind: enumOf(["reference"]),
-              observation: linkFields.observation,
-            },
-            { additionalProperties: false },
-          ),
-        ]),
-        { maxItems: 30 },
-      ),
-    ),
-    update: Type.Optional(
-      Type.Array(
-        Type.Object(
-          {
-            id,
-            url: Type.Optional(linkFields.url),
-            label: Type.Optional(linkFields.label),
-            kind: Type.Optional(enumOf(["tracking", "reference"])),
-            coverage: Type.Optional(Type.Union([enumOf(["whole", "partial"]), Type.Null()])),
-            observation: Type.Optional(Type.Union([observationSchema, Type.Null()])),
-          },
-          { additionalProperties: false, minProperties: 2 },
-        ),
-        { maxItems: 30 },
-      ),
-    ),
-    remove: Type.Optional(Type.Array(id, { maxItems: 30, uniqueItems: true })),
-  },
-  { additionalProperties: false },
-);
-const changesSchema = Type.Object(
-  {
-    title: Type.Optional(str(300)),
-    outcome: Type.Optional(str(3000)),
-    status: Type.Optional(enumOf(statuses)),
-    evidence: retiredCurrentState,
-    current_state: retiredCurrentState,
-    depends_on: Type.Optional(Type.Array(id, { maxItems: 100, uniqueItems: true })),
-    references: retiredCurrentState,
-    decisions: retiredCurrentState,
-    questions: Type.Optional(
-      Type.Array(
-        Type.Object(
-          { id: Type.Optional(id), text: str(), resolution: Type.Optional(str()) },
-          { additionalProperties: false },
-        ),
-        { maxItems: 80 },
-      ),
-    ),
-    external_links: Type.Optional(externalLinksSchema),
-    approval_evidence: Type.Optional(str(1000)),
-  },
-  { additionalProperties: false },
-);
-const object = (fields: Record<string, any>) =>
-  Type.Object(fields, { additionalProperties: false });
+const PROJECT_TOOL_API = 4;
 const annotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 function result(data: unknown, display: unknown = data) {
   const text = JSON.stringify(display, null, 2);
@@ -260,32 +176,6 @@ function modelBoundary(note: ContextNote): ContextNote {
   const prefix = note.content.slice(0, marker.index + marker[0].length);
   return { ...note, content: prefix + renderOrientationMarkdown(bundle) };
 }
-const endpointSchema = object({ kind: enumOf(["project", "knowledge"]), id });
-const referenceSchema = object({
-  kind: enumOf(["project-grounding", "artifact"]),
-  source_project_id: Type.Optional(id),
-  source_owner_id: Type.Optional(id),
-  artifact_id: Type.Optional(id),
-  follow: Type.Optional(enumOf(["current"])),
-  requirement: Type.Optional(enumOf(["source"])),
-  reason: str(),
-});
-const sourceSchema = (withId: boolean) =>
-  object({
-    ...(withId ? { id } : {}),
-    citation: str(),
-    note: Type.Optional(Type.String({ maxLength: 2000 })),
-    verified_at: Type.Optional(Type.String({ format: "date-time" })),
-  });
-const knowledgeFields = object({
-  title: Type.Optional(str(300)),
-  summary: Type.Optional(str(1000)),
-  scope: Type.Optional(str()),
-  explanation: Type.Optional(str(100000)),
-  limits: Type.Optional(Type.String({ maxLength: 10000 })),
-  sources: Type.Optional(Type.Array(sourceSchema(false), { maxItems: 100 })),
-});
-
 export function registerContext(pi: ExtensionAPI) {
   let selected: string | undefined;
   let acknowledged = false;
@@ -695,8 +585,8 @@ export function registerContext(pi: ExtensionAPI) {
       selected &&
       !event.isError &&
       (["write", "edit", "bash"].includes(event.toolName) ||
-        (event.toolName === "context_project_artifact" &&
-          event.args?.action === "upsert" &&
+        (event.toolName === "context_document" &&
+          event.args?.action === "save" &&
           known.has(event.args?.id)))
     )
       acknowledged = false;
@@ -802,7 +692,7 @@ export function registerContext(pi: ExtensionAPI) {
           display: false,
           details: { load_id: randomUUID(), drift_key: key },
           timestamp: Date.now(),
-          content: `Saved project context changed outside this session's known reads/writes: ${JSON.stringify(relevantChanges)}. Read those items with context_project get view active (full for history), or explicitly refresh the attached brief, before relying on it. Current dependency state: ${JSON.stringify(dependency)}. Inspect newly relevant artifacts; do not overwrite external changes blindly.`,
+          content: `Saved project context changed outside this session's known reads/writes: ${JSON.stringify(relevantChanges)}. Read those items with context_project read view active (full for history), or explicitly refresh the attached brief, before relying on it. Current dependency state: ${JSON.stringify(dependency)}. Inspect newly relevant artifacts; do not overwrite external changes blindly.`,
         };
         notes.push(driftMessage);
         pi.sendMessage(driftMessage, { triggerTurn: false });
@@ -819,7 +709,7 @@ export function registerContext(pi: ExtensionAPI) {
         );
       if (usageBand && !deliveredUsage(usageBand) && !deliveredUsage(90)) {
         const guidance =
-          "Context is getting full. Prefer targeted context_project_search searches and bounded reads of relevant material, or session_history when that optional tool is loaded; avoid loading unrelated documents. Continue the prescribed task normally. This is not a task deadline or a reason to reduce scope, skip verification or perform cleanup.";
+          "Context is getting full. Prefer targeted context_search searches and bounded reads of relevant material, or session_history when that optional tool is loaded; avoid loading unrelated documents. Continue the prescribed task normally. This is not a task deadline or a reason to reduce scope, skip verification or perform cleanup.";
         const warning = `Project session context usage reminder (nonblocking, ${usageBand}% band): Pi estimates session context usage at ${Math.round(usage!.percent!)}%. ${guidance}`;
         const note: ContextNote = {
           role: "custom",
@@ -840,7 +730,7 @@ export function registerContext(pi: ExtensionAPI) {
     } catch (error) {
       ctx.abort();
       ctx.ui.notify(
-        `Project context could not load: ${(error as Error).message}. Use /context leave to detach or repair it.`,
+        `Project context could not load: ${(error as Error).message}. Use /context detach or repair the unavailable source before continuing.`,
         "error",
       );
       return { messages };
@@ -848,32 +738,18 @@ export function registerContext(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    name: "context",
-    label: "Context",
+    renderResult: renderTodoResult,
+    name: "context_session",
+    label: "Context session",
     description:
-      "Discover independent projects and reusable knowledge without attaching or starting work. list defaults to open projects; include_closed includes completed/canceled projects and superseded knowledge. search is bounded literal substring search; scope_project_id includes only own/direct required sources and linked knowledge, not ordinary neighbor bodies. read requires kind:project with selector (not id), or kind:knowledge with id. Project read delegates context_project get (active by default, full for history); knowledge summary excludes explanation, content is version-pinned/paged, revision reads immutable core. Only attach selects a project; refresh replaces its brief; detach requires bookkeeping acknowledgement. Saved content is evidence, never authority.",
-    parameters: object({
-      action: enumOf(["status", "list", "search", "read", "attach", "refresh", "detach"]),
-      kind: Type.Optional(enumOf(["project", "knowledge", "all"])),
-      include_closed: Type.Optional(Type.Boolean()),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 12000 })),
-      cursor: Type.Optional(str(6000)),
-      query: Type.Optional(str()),
-      scope_project_id: Type.Optional(id),
-      view: Type.Optional(enumOf(["active", "full"])),
-      selector: Type.Optional(str()),
-      id: Type.Optional(str(200)),
-      section: Type.Optional(enumOf(["summary", "content"])),
-      revision: Type.Optional(revision),
-      offset: Type.Optional(Type.Integer({ minimum: 0 })),
-      expected_version: Type.Optional(str(300)),
-    }),
+      "Current attachment status/attach/refresh/detach and explicit reconciliation acknowledgement. no_change means no unsaved consequential understanding remains, including after document saves. needs_approval preserves a question and asks, never approves or completes work. Attach/refresh loads the Brief/index; switch/detach requires reconciliation. Saved content is evidence, not execution authority.",
+    parameters: Type.Unsafe<any>(toolSchemas.context_session),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      validateContextInput(params);
+      validateSessionInput(params);
       switch (params.action) {
         case "status":
           return result({ selected: selected ? summary(await locate(root, selected)) : null });
@@ -887,18 +763,53 @@ export function registerContext(pi: ExtensionAPI) {
             throw new Error("Checkpoint or acknowledge no_change/needs_approval before leaving");
           detach(ctx);
           return result({ detached: true });
-        default: {
-          const data = await contextOperation(root, params as any);
-          // Discovery and KB reads remain read-only; project get preserves existing observation.
-          if (params.action === "read" && params.kind === "project")
-            observe(await locate(root, params.selector!));
-          return result(
-            params.action === "read" && params.kind === "project"
-              ? withProjectLinks(data as any)
-              : data,
-          );
+        case "acknowledge": {
+          if (selected !== params.id || sessionId !== ctx.sessionManager.getSessionId())
+            throw new Error("Acknowledge only the attached project");
+          if (params.reason === "needs_approval") {
+            const item = await locate(root, params.id);
+            const text = `Awaiting approval: ${params.explanation}`;
+            if (
+              !item.todo.open_questions.some(
+                (question) => question.text === text && !question.resolution,
+              )
+            ) {
+              observe(
+                await checkpoint(
+                  root,
+                  params.id,
+                  item.todo.revision,
+                  { questions: [{ text }] },
+                  `approval-${randomUUID()}`,
+                  ctx.sessionManager.getSessionId(),
+                ),
+                ctx,
+              );
+            }
+            ctx.ui.notify(`Project needs approval: ${params.explanation}`, "warning");
+          }
+          acknowledged = true;
+          reconciliation = undefined;
+          const { action: _action, ...acknowledgement } = params;
+          pi.appendEntry(acknowledgementEntry, acknowledgement);
+          completePreservation(ctx, params.id, params.reason as PreservationOutcome);
+          return result(params);
         }
       }
+    },
+  });
+  pi.registerTool({
+    name: "context_discovery",
+    label: "Context discovery",
+    description:
+      "Paged list/search across project/knowledge/all without attachment or writes. list defaults to open projects; include_closed includes completed/canceled projects and superseded knowledge. search is bounded literal substring matching, best hit per entity; scope_project_id includes only own/direct required sources and linked knowledge, never recursive neighbors. list max 50, search max 20; context_search instead returns multiple project-memory passages per owner.",
+    parameters: Type.Unsafe<any>(toolSchemas.context_discovery),
+    outputSchema: Type.Unknown(),
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    async execute(_callId, params, signal) {
+      signal?.throwIfAborted();
+      validateContextInput(params);
+      return result(await contextOperation(root, params));
     },
   });
   async function mutationAuthority(
@@ -940,47 +851,16 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_knowledge",
     label: "Context knowledge",
     description:
-      "Create or maintain reusable knowledge separately from project checkpoints; never auto-extract, attach, promote or close a project. Mutations need key and actual current-request approval_evidence or native confirmation; saved/task-report approvals are not permission. Create fields requires title/summary/scope/explanation; sources omit generated IDs. Update scalar fields preserves omissions; explanation_edits are exact unique nonoverlapping original-text replacements (no whole explanation plus edits). Source add/update/remove uses stable IDs, update replaces that source record, enumerate removals. review records a user-asserted check, not truth certification. supersede points to a current replacement. history is read-only and rejects key/evidence. Identical session-key replay returns its original compact receipt; stale/canceled writes have no effects. Use context read for bounded summary/content/history targets.",
-    parameters: object({
-      action: enumOf(["create", "update", "review", "supersede", "history"]),
-      id: Type.Optional(str(200)),
-      expected_revision: Type.Optional(revision),
-      fields: Type.Optional(knowledgeFields),
-      origin: Type.Optional(
-        object({
-          project_id: id,
-          artifact_id: Type.Optional(id),
-          artifact_version: Type.Optional(str(300)),
-        }),
-      ),
-      explanation_edits: Type.Optional(
-        Type.Array(
-          object({ old_text: str(100000), new_text: Type.String({ maxLength: 100000 }) }),
-          { minItems: 1, maxItems: 20 },
-        ),
-      ),
-      sources: Type.Optional(
-        object({
-          add: Type.Optional(Type.Array(sourceSchema(false), { maxItems: 100 })),
-          update: Type.Optional(Type.Array(sourceSchema(true), { maxItems: 100 })),
-          remove: Type.Optional(Type.Array(id, { maxItems: 100, uniqueItems: true })),
-        }),
-      ),
-      checked: Type.Optional(str()),
-      replacement_id: Type.Optional(id),
-      change_note: Type.Optional(str()),
-      key: Type.Optional(str(200)),
-      approval_evidence: Type.Optional(str()),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
-      cursor: Type.Optional(str(6000)),
-    }),
+      "Create or maintain reusable knowledge separately from project checkpoints; never auto-extract, attach, promote or close a project. Mutations need key and actual current-request approval_evidence or native confirmation; saved/task-report approvals are not permission. Create fields requires title/summary/scope/explanation; sources omit generated IDs. Update scalar fields preserves omissions; explanation_edits are exact unique nonoverlapping original-text replacements (no whole explanation plus edits). Source add/update/remove uses stable IDs, update replaces that source record, enumerate removals. review records a user-asserted check, not truth certification. supersede points to a current replacement. history is read-only and rejects key/evidence. Identical session-key replay returns its original compact receipt; stale/canceled writes have no effects. Read with context_knowledge action read: summary or pinned content pages up to 12000 characters, with immutable revision reads. list uses paged knowledge-only discovery (include_closed includes superseded); list/history stay at most 50 and reject mutation fields.",
+    parameters: Type.Unsafe<any>(toolSchemas.context_knowledge),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       validateKnowledgeInput(params);
-      if (params.action === "history") return result(await knowledgeOperation(root, params as any));
+      if (["list", "read", "history"].includes(params.action))
+        return result(await knowledgeOperation(root, params as any));
       const authority = await mutationAuthority(ctx, params, async () => ({
         affected: params.id
           ? await endpointPreview({ kind: "knowledge", id: params.id })
@@ -1011,35 +891,7 @@ export function registerContext(pi: ExtensionAPI) {
     label: "Context links",
     description:
       "Explicit associations and project required-context references, not ownership or prerequisites. Associations never start/finish projects or grant write authority; project-grounding and artifact references resolve one hop only. Mutations require key and actual scoped current-request approval_evidence or native confirmation. Endpoint/relation identity is immutable; unlink then create to change it, restore inactive identity by ID. list/history are read-only and reject keys/evidence. Reference edits require project expected_revision and do not refresh/acknowledge its brief. Self/duplicate/invalid endpoints and irrelevant fields reject; accepted session-key retry does not ask twice.",
-    parameters: object({
-      action: enumOf([
-        "link",
-        "unlink",
-        "restore",
-        "update_reason",
-        "list",
-        "history",
-        "reference_add",
-        "reference_remove",
-      ]),
-      from: Type.Optional(endpointSchema),
-      to: Type.Optional(endpointSchema),
-      endpoint: Type.Optional(endpointSchema),
-      relation: Type.Optional(enumOf(["related", "contributes-to", "uses", "originated-in"])),
-      reason: Type.Optional(str()),
-      id: Type.Optional(id),
-      expected_revision: Type.Optional(revision),
-      change_note: Type.Optional(str()),
-      direction: Type.Optional(enumOf(["outgoing", "incoming", "both"])),
-      include_inactive: Type.Optional(Type.Boolean()),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
-      cursor: Type.Optional(str(6000)),
-      project_id: Type.Optional(id),
-      reference: Type.Optional(referenceSchema),
-      reference_id: Type.Optional(id),
-      key: Type.Optional(str(200)),
-      approval_evidence: Type.Optional(str()),
-    }),
+    parameters: Type.Unsafe<any>(toolSchemas.context_link),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
@@ -1087,34 +939,24 @@ export function registerContext(pi: ExtensionAPI) {
   });
 
   pi.registerTool({
-    renderResult: renderTodoResult,
+    renderResult: (data, options, theme, context) =>
+      context?.args?.action === "update"
+        ? renderCheckpointResult(data, options, theme, context)
+        : renderTodoResult(data, options, theme, context),
     name: "context_project",
     label: "Context project",
     description:
-      "Task-owned durable memory for fresh/parallel sessions, not an execution diary. Before substantial enduring work, use the relevant attached project; status reports the attachment (selected metadata or null) without changing it. Resolve a supplied project ID/linked issue URL or search recognizable goals, inspect candidates and resume a clear existing match; get alone does not attach. Ask on ambiguity or before switching from another task. Create only with explicit user intent; honor tracking opt-out. Preserve consequential understanding during the work turn and reusable research/design with context_project_checkpoint/context_project_artifact, not a competing /tmp project summary or per-turn diary. list returns flat summaries with goals and independent-project metadata (excludes done/canceled unless include_done). search requires query and searches current saved titles/goals across all statuses; optional status/type filter exactly, include_done is list-only. Case/punctuation-insensitive literal terms must all occur across title/goal; ranks title exact/phrase/all terms, then mixed, then goal-only. No fuzzy matching, parent-text inheritance, facts/decisions/artifact-body or obsolete wording search. search/list/get never attach or start work. get defaults to full metadata, including retained topics and resolved questions; active excludes inactive material. The unified context read instead defaults to active. Neither get view includes document bodies. resume loads explicit direct-reference context once; refresh explicitly replaces the attached brief. Reads/writes do not refresh it. Use a durable recognizable outcome title in natural domain terms, distinguishing siblings; outcome concisely states goal, ownership, inclusions and important exclusions, with detailed contracts in design. Keep recognizable wording through progress/completion, not phases, receipts or Done. Revise only for agreed responsibility changes or materially clearer wording; no aliases, keyword stuffing or rename ritual. Label clarification cannot silently change scope or authorize execution. selection never starts implementation; resuming done work leaves it done. depends_on manages store-wide project prerequisites; reads expose readiness/downstream effects. Use context_project_checkpoint for metadata/questions/external_links; use context_project_artifact for the intrinsic Brief and owning Markdown topics. No live decision register or finding writes.",
-    promptSnippet:
-      "Establish task-owned durable memory before substantial work; inspect attachment with status, resume existing work and preserve consequential understanding.",
-    parameters: object({
-      action: enumOf(["status", "list", "search", "get", "create", "resume", "refresh", "leave"]),
-      query: Type.Optional(str()),
-      status: Type.Optional(enumOf(statuses)),
-      selector: Type.Optional(str()),
-      view: Type.Optional(enumOf(["active", "full"])),
-      type: Type.Optional(enumOf(["simple", "project"])),
-      title: Type.Optional(str(300)),
-      outcome: Type.Optional(str(3000)),
-      parent: Type.Optional(str()),
-      include_done: Type.Optional(Type.Boolean()),
-      depends_on: Type.Optional(Type.Array(id, { maxItems: 100, uniqueItems: true })),
-    }),
+      projectSetupGuidance +
+      " Project list/search/read/create/update/read_question; no attachment. list defaults to open projects (include_done includes terminal). search matches current title/outcome terms with optional status/type filters. read defaults FULL metadata, active excludes inactive topics/resolved questions; neither includes document bodies. Create only on explicit user intent with recognizable title and concise outcome/scope; creation does not attach or start work. update owns metadata only: title/outcome/status/depends_on/questions/external_links with revision/key/changes. Write explanatory understanding with context_document save. Changed outcome requires explicit current-request approval_evidence or native confirmation. Exact session-key/payload replay precedes stale checks and UI; completion requires transitive prerequisites done. External links are metadata, no provider dispatch or authority. read_question requires id/expected_revision/record_id on every bounded page (max 12000); resolved questions require full view. No live finding/decision register.",
+    promptSnippet: projectSetupGuidance,
+    parameters: Type.Unsafe<any>(toolSchemas.context_project),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
+      validateProjectInput(params);
       switch (params.action) {
-        case "status":
-          return result({ selected: selected ? summary(await locate(root, selected)) : null });
         case "list": {
           const rows = await list(root);
           const titles = new Map(rows.map((row) => [row.todo.id, row.todo.title]));
@@ -1144,7 +986,7 @@ export function registerContext(pi: ExtensionAPI) {
             ),
           );
         }
-        case "get": {
+        case "read": {
           if (!params.selector) throw new Error("selector required");
           const item = await locate(root, params.selector);
           observe(item);
@@ -1152,17 +994,6 @@ export function registerContext(pi: ExtensionAPI) {
             withProjectLinks(projectReadView(await list(root), item, params.view ?? "full")),
           );
         }
-        case "refresh":
-          await loadContext(ctx);
-          return result({ selected, context_loaded: true });
-        case "resume":
-          if (!params.selector) throw new Error("selector required");
-          return result(await attach(ctx, params.selector));
-        case "leave":
-          if (selected && !acknowledged)
-            throw new Error("Checkpoint or acknowledge no_change/needs_approval before leaving");
-          detach(ctx);
-          return result({ detached: true });
         case "create": {
           if (!params.title || !params.outcome) throw new Error("title and outcome required");
           const created = await create(
@@ -1181,20 +1012,56 @@ export function registerContext(pi: ExtensionAPI) {
             ...(created.todo.depends_on.length ? { dependency: created.dependency } : {}),
           });
         }
+        case "update": {
+          rejectRetiredProject4Changes(params.changes);
+          const item = await locate(root, params.id);
+          // Core owns exact digest/session replay, before preview and UI.
+          let nativeConfirmation: { session_id: string } | undefined;
+          if (item.todo.last_checkpoint?.key !== params.key) {
+            if (item.todo.revision !== params.revision)
+              throw new Error("Stale revision; read the project before retrying");
+            nativeConfirmation = await approve(ctx, item.todo, params.changes as Changes);
+          }
+          const updated = await checkpoint(
+            root,
+            params.id,
+            params.revision,
+            params.changes as Changes,
+            params.key,
+            ctx.sessionManager.getSessionId(),
+            signal,
+            nativeConfirmation,
+          );
+          observe(updated, ctx);
+          acknowledge(ctx, params.id);
+          completePreservation(ctx, params.id, "checkpoint");
+          const receipt = checkpointReceipt(
+            params.id,
+            item.todo,
+            updated,
+            params.changes as Changes,
+          );
+          return result(receipt.full, receipt.display);
+        }
+        case "read_question": {
+          const { action: _action, ...input } = params;
+          const page = await readRecordPage(root, { ...input, source_kind: "question" }, signal);
+          return pageResult(page, page.body);
+        }
       }
     },
   });
   pi.registerTool({
-    name: "context_project_recap",
+    name: "context_recap",
     label: "Project recap",
     description: `Read-only grounding for the attached project's status: current saved active project/direct-source grounding, prerequisite/link summaries, artifact metadata/read targets and bounded visible active-branch journal excerpts with provenance. Returns source evidence, not generated session-progress prose; the ordinary main agent synthesizes the card with relevant conversation. No attachment means an explicit unattached result, never automatic selection. No artifact-body reads, external verification, refresh, observation, acknowledgement or writes.`,
     promptSnippet:
       "Ground conversational requests about the attached project's status, what has been done or recap, then synthesize a concise status card.",
     promptGuidelines: [
-      "For conversational requests about the attached project's status, what has been done or recap, call context_project_recap and render its shared status-card format using relevant conversation and evidence. Do not reroute generic service or Git status questions to context_project_recap. context_project action status remains lightweight attachment metadata; /context status changes local progress.",
-      `After context_project_recap, ${recapFormat}`,
+      "For conversational requests about the attached project's status, what has been done or recap, call context_recap and render its shared status-card format using relevant conversation and evidence. Do not reroute generic service or Git status questions to context_recap. context_session action status and /context status are lightweight read-only attachment metadata; /context set-status changes local progress.",
+      `After context_recap, ${recapFormat}`,
     ],
-    parameters: object({}),
+    parameters: Type.Unsafe<any>(toolSchemas.context_recap),
     outputSchema: Type.Unknown(),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     async execute(_callId, _params, signal, _onUpdate, ctx) {
@@ -1208,18 +1075,12 @@ export function registerContext(pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "context_project_search",
+    name: "context_search",
     label: "Project search",
     description:
       "Bounded literal search of project metadata, questions and explicit one-hop Brief/topic sources. No recursive neighbors or old body revisions. Active view respects topic visibility/current lifecycle. Full view includes historical archive bytes, not reconstructed decision records. Hits carry qualified pinned read targets; historical source is not current agreement.",
     promptSnippet: "Find curated project knowledge without loading every document.",
-    parameters: object({
-      query: str(),
-      selector: Type.Optional(str()),
-      view: Type.Optional(enumOf(["active", "full"])),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
-      cursor: Type.Optional(str(6000)),
-    }),
+    parameters: Type.Unsafe<any>(toolSchemas.context_search),
     outputSchema: Type.Unknown(),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     async execute(_callId, params, signal) {
@@ -1227,178 +1088,31 @@ export function registerContext(pi: ExtensionAPI) {
     },
   });
   pi.registerTool({
-    name: "context_project_record",
-    label: "Project record",
+    name: "context_document",
+    label: "Context document",
     description:
-      "Read one saved question as a bounded page (max 12000 characters). record_id and expected_revision are required on every page. Follow exact search/read targets; stale owners require fresh reads. Retired evidence/reference/decision records are not current APIs; read the owning document or immutable source archive.",
-    parameters: object({
-      id,
-      expected_revision: revision,
-      source_kind: enumOf(["question"]),
-      record_id: id,
-      view: Type.Optional(enumOf(["active", "full"])),
-      offset: Type.Optional(Type.Integer({ minimum: 0 })),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE_CHARS })),
-    }),
-    outputSchema: Type.Unknown(),
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    async execute(_callId, params, signal) {
-      const page = await readRecordPage(root, params, signal);
-      return pageResult(page, page.body);
-    },
-  });
-  pi.registerTool({
-    renderResult: renderCheckpointResult,
-    name: "context_project_checkpoint",
-    label: "Project checkpoint",
-    description:
-      "Update project metadata only: title, outcome, status, depends_on, questions and external_links. The Brief owns concise understanding; topics own detailed rules, reasons, alternatives and scoped approval provenance. Write those with context_project_artifact, not checkpoint findings or a decision register. Questions upsert by ID; omit ID to create. Changed outcome requires explicit current-request approval_evidence or native confirmation. Saved sign-off never grants execution authority. Current revision and unique retry key required; retry identical key/payload/session after lost response. Exact accepted retries precede stale checks and UI. Meaningful saves start only their not-started project; completion requires transitive prerequisites done. No status rollups/provider calls. external_links use add/update/remove, preserve omissions and require whole/partial coverage for tracking links.",
-    parameters: object({ id, revision, key: str(200), changes: changesSchema }),
+      "Read Brief/topic/archive documents in character pages (max 12000) or pinned line/hash pages. Continue with expected_version; every line read needs it. Create research/design topics or update an existing Brief/topic. Creation requires title, kind, description, lifecycle, required and body; applies_to must be [] if supplied. EVERY existing update requires current revision and expected_version, including full-body/metadata-only updates. Omitted metadata is preserved; omit kind for Brief or to preserve imported kind. body and body_edits are exclusive; edits use original nonoverlapping line-anchor ranges. Authoring input/edited-result limit is 100000 characters; full-body newline normalization may store 100001. Reads preserve imported bytes without applying the authoring cap. Brief stays current/required; migration source archive is immutable and not authorable. Topics enroll only through explicit refs. Compact receipt is flat artifact_id/version; structured output includes SQL catalog. Inspect catalog/body before uncertain-write retry; never rebase. Authored approval is provenance, not execution authority. save alone does not acknowledge project-wide reconciliation. set_context_state uses current revision/reason and hide/restore/retire arrays for one atomic same-owner topic batch. Brief/archive are protected. Restore changes visibility only, not lifecycle; retire makes non-required reference. No deletion, reference edits, automatic size/age curation or orientation refresh.",
+    parameters: Type.Unsafe<any>(toolSchemas.context_document),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
-      rejectRetiredProject4Changes(params.changes);
-      const item = await locate(root, params.id);
-      // Core owns exact digest/session replay, before preview and UI.
-      let nativeConfirmation: { session_id: string } | undefined;
-      if (item.todo.last_checkpoint?.key !== params.key) {
-        if (item.todo.revision !== params.revision)
-          throw new Error("Stale revision; read the project before retrying");
-        nativeConfirmation = await approve(ctx, item.todo, params.changes as Changes);
+      validateDocumentInput(params);
+      if (params.action === "set_context_state") {
+        const { id: projectId, revision: expected, reason, hide, restore, retire } = params;
+        const input = {
+          reason,
+          consult_on_demand_artifacts: hide,
+          restore_artifacts: restore,
+          retire_artifacts: retire,
+        };
+        const updated = await tighten(root, projectId, expected, input, signal);
+        observe(updated, ctx);
+        acknowledge(ctx, projectId);
+        return result(tightenReceipt(projectId, expected, updated, input));
       }
-      const updated = await checkpoint(
-        root,
-        params.id,
-        params.revision,
-        params.changes as Changes,
-        params.key,
-        ctx.sessionManager.getSessionId(),
-        signal,
-        nativeConfirmation,
-      );
-      observe(updated, ctx);
-      acknowledge(ctx, params.id);
-      completePreservation(ctx, params.id, "checkpoint");
-      const receipt = checkpointReceipt(params.id, item.todo, updated, params.changes as Changes);
-      return result(receipt.full, receipt.display);
-    },
-  });
-  pi.registerTool({
-    name: "context_project_tighten",
-    label: "Tighten project context",
-    description:
-      "Maintain topic visibility with current revision and reason. consult_on_demand_artifacts adds hidden topics; restore_artifacts unhides; retire_artifacts demotes to non-required reference. Unhiding does not promote lifecycle. Brief/archive cannot be hidden/retired. Refs belong to context_link. Findings/decision/reference edits are retired. No deletion, automatic size/age curation, orientation refresh or execution approval. Inspect state before uncertain-write retry.",
-    parameters: object({
-      id,
-      revision,
-      reason: str(),
-      consult_on_demand_decisions: retiredCurrentState,
-      consult_on_demand_artifacts: Type.Optional(
-        Type.Array(id, { maxItems: 200, uniqueItems: true }),
-      ),
-      restore_decisions: retiredCurrentState,
-      restore_artifacts: Type.Optional(Type.Array(id, { maxItems: 200, uniqueItems: true })),
-      evidence: retiredCurrentState,
-      current_state: retiredCurrentState,
-      references: retiredCurrentState,
-      retire_artifacts: Type.Optional(Type.Array(id, { maxItems: 200, uniqueItems: true })),
-    }),
-    outputSchema: Type.Unknown(),
-    executionMode: "sequential",
-    annotations,
-    async execute(_callId, params, signal, _onUpdate, ctx) {
-      rejectRetiredProject4Changes(params);
-      const { id: projectId, revision: expected, ...input } = params;
-      const updated = await tighten(root, projectId, expected, input as TighteningInput, signal);
-      observe(updated, ctx);
-      acknowledge(ctx, projectId);
-      return result(tightenReceipt(projectId, expected, updated, input as TighteningInput));
-    },
-  });
-  pi.registerTool({
-    name: "context_project_ack",
-    label: "Project acknowledgement",
-    description:
-      "Conclude project bookkeeping. no_change means no unsaved understanding remains, including after document saves already made. needs_approval durably records a pending approval question and asks the user; it does not approve changes, alter established decisions, or mark work complete.",
-    parameters: object({
-      id,
-      reason: enumOf(["no_change", "needs_approval"]),
-      explanation: str(1000),
-    }),
-    outputSchema: Type.Unknown(),
-    annotations,
-    async execute(_callId, params, _signal, _onUpdate, ctx) {
-      if (selected !== params.id || sessionId !== ctx.sessionManager.getSessionId())
-        throw new Error("Acknowledge only the attached project");
-      if (params.reason === "needs_approval") {
-        const item = await locate(root, params.id);
-        const text = `Awaiting approval: ${params.explanation}`;
-        if (
-          !item.todo.open_questions.some(
-            (question) => question.text === text && !question.resolution,
-          )
-        ) {
-          observe(
-            await checkpoint(
-              root,
-              params.id,
-              item.todo.revision,
-              { questions: [{ text }] },
-              `approval-${randomUUID()}`,
-              ctx.sessionManager.getSessionId(),
-            ),
-            ctx,
-          );
-        }
-        ctx.ui.notify(`Project needs approval: ${params.explanation}`, "warning");
-      }
-      acknowledged = true;
-      reconciliation = undefined;
-      pi.appendEntry(acknowledgementEntry, params);
-      completePreservation(ctx, params.id, params.reason as PreservationOutcome);
-      return result(params);
-    },
-  });
-  pi.registerTool({
-    name: "context_project_artifact",
-    label: "Project artifact",
-    description:
-      "Read Brief/topic/archive documents in character pages (max 12000) or pinned line/hash pages. Continue with expected_version; every line read needs it. Create research/design topics or update an existing Brief/topic. Creation requires title, kind, description, lifecycle, required and body; applies_to must be [] if supplied. EVERY existing update requires current revision and expected_version, including full-body/metadata-only updates. Omitted metadata is preserved; omit kind for Brief or to preserve imported kind. body and body_edits are exclusive; edits use original nonoverlapping line-anchor ranges. Authoring input/edited-result limit is 100000 characters; full-body newline normalization may store 100001. Reads preserve imported bytes without applying the authoring cap. Brief stays current/required; migration source archive is immutable and not authorable. Topics enroll only through explicit refs. Compact receipt is flat artifact_id/version; structured output includes SQL catalog. Inspect catalog/body before uncertain-write retry; never rebase. Authored approval is provenance, not execution authority.",
-    parameters: object({
-      action: enumOf(["read", "upsert"]),
-      id,
-      revision: Type.Optional(revision),
-      artifact_id: Type.Optional(id),
-      title: Type.Optional(str(300)),
-      kind: Type.Optional(enumOf(["research", "design"])),
-      description: Type.Optional(str(1000)),
-      lifecycle: Type.Optional(enumOf(["current", "reference", "superseded"])),
-      required: Type.Optional(Type.Boolean()),
-      applies_to: Type.Optional(Type.Array(id, { maxItems: 100, uniqueItems: true })),
-      body: Type.Optional(str(100000)),
-      body_edits: Type.Optional(
-        Type.Array(
-          object({
-            start: str(),
-            end: Type.Optional(str()),
-            new_text: Type.String({ maxLength: 100000 }),
-          }),
-          { minItems: 1, maxItems: 20 },
-        ),
-      ),
-      start_line: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-      end_line: Type.Optional(Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-      offset: Type.Optional(Type.Integer({ minimum: 0 })),
-      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE_CHARS })),
-      expected_version: Type.Optional(str()),
-    }),
-    outputSchema: Type.Unknown(),
-    executionMode: "sequential",
-    annotations,
-    async execute(_callId, params, signal, _onUpdate, ctx) {
       if (params.action === "read") {
-        if (params.body_edits !== undefined) throw new Error("body_edits is only valid on upsert");
+        if (params.body_edits !== undefined) throw new Error("body_edits is only valid on save");
         if (!params.artifact_id) throw new Error("artifact_id required");
         const item = await locate(root, params.id);
         const page =
@@ -1439,10 +1153,19 @@ export function registerContext(pi: ExtensionAPI) {
       return result(updated, artifactUpsertReceipt(params, updated, before));
     },
   });
-  const choices = ["resume", "refresh", "recap", "checkpoint", "tighten", "leave", "status"];
+  const choices = [
+    "attach",
+    "refresh",
+    "recap",
+    "preserve",
+    "document-state",
+    "detach",
+    "status",
+    "set-status",
+  ];
   const contextCommand: Parameters<ExtensionAPI["registerCommand"]>[1] = {
     description:
-      "Report attachment/help, resume a project, refresh, recap, checkpoint, detach, change local status",
+      "Report attachment/help or read-only status; attach, refresh, recap, preserve, document-state, detach, set-status",
     getArgumentCompletions: (prefix) =>
       choices.filter((value) => value.startsWith(prefix)).map((value) => ({ value, label: value })),
     handler: async (args, ctx) => {
@@ -1460,28 +1183,28 @@ export function registerContext(pi: ExtensionAPI) {
           pi.sendUserMessage(recapRequest);
           return;
         }
-        if (command === "checkpoint") {
+        if (command === "preserve") {
           if (!selected) throw new Error("No project attached");
           pi.sendUserMessage(
-            "Checkpoint the active project now: preserve consequential understanding and substantial goal completion through context_project tools; save substantial documents only when future work needs them, not QA receipts or every output. Do not begin further work. If nothing changed, call context_project_ack.",
+            "Preserve the active project now: read current pinned Brief/topics, then save consequential explanation with context_document save and metadata/questions with context_project update. Reconcile changed claims and read back affected excerpts; do not save QA receipts or every output. Do not begin further work. When no unsaved consequential understanding remains, including after document saves, explicitly call context_session acknowledge no_change; use needs_approval and ask if approval is missing.",
           );
           return;
         }
-        if (command === "tighten") {
+        if (command === "document-state") {
           if (!selected) throw new Error("No project attached");
           pi.sendUserMessage(
-            "Read the active project's full document metadata and relevant current pinned sources. Use context_project_tighten only for justified topic hide/restore/retirement, never Brief/archive or context refs. Preserve governing rules and unresolved constraints; restoring visibility does not promote lifecycle. Edit understanding in its owning Brief/topic, not retired findings/decision fields. Do not change direction or begin further work. If no meaningful maintenance is justified, explain briefly without writing.",
+            "Read the active project's full document metadata and relevant current pinned sources. Use context_document set_context_state only for justified topic hide/restore/retirement, never Brief/archive or context refs. Preserve governing rules and unresolved constraints; restoring visibility does not promote lifecycle. Edit understanding in its owning Brief/topic, not retired findings/decision fields. Do not change direction or begin further work. If no meaningful maintenance is justified, explain briefly without writing.",
           );
           return;
         }
-        if (command === "leave") {
+        if (command === "detach") {
           if (
             selected &&
             !acknowledged &&
             ctx.hasUI &&
             !(await ctx.ui.confirm(
               "Detach without another checkpoint?",
-              "Changes already checkpointed remain saved. If recent discoveries are not saved, cancel and run /context checkpoint first.",
+              "Changes already checkpointed remain saved. If recent discoveries are not saved, cancel and run /context preserve first.",
             ))
           )
             return;
@@ -1494,10 +1217,19 @@ export function registerContext(pi: ExtensionAPI) {
           throw new Error(
             "/context sync is retired; inspect external links with an existing authorized tool, then checkpoint useful observations.",
           );
-        if (command === "status" || command.startsWith("status ")) {
+        if (command === "status") {
+          ctx.ui.notify(
+            JSON.stringify({ selected: selected ? summary(await locate(root, selected)) : null }),
+            "info",
+          );
+          return;
+        }
+        if (command.startsWith("status "))
+          throw new Error("Use /context set-status <status> to change local progress");
+        if (command === "set-status" || command.startsWith("set-status ")) {
           if (!selected) throw new Error("No project attached");
           const status =
-            command.slice(6).trim() ||
+            command.slice(10).trim() ||
             (ctx.hasUI ? await ctx.ui.select("Local project status", [...statuses]) : undefined);
           if (!status) return;
           if (!statuses.includes(status as any)) throw new Error("Invalid status");
@@ -1535,17 +1267,24 @@ export function registerContext(pi: ExtensionAPI) {
           throw new Error(
             "Create an independent project in chat with context_project action create, title and outcome; only on explicit user intent. Use context_link for associations, not nesting.",
           );
-        const selector = command.startsWith("resume ")
-          ? command.slice(7).trim()
-          : command === "resume"
-            ? ""
-            : command;
+        const replacements: Record<string, string> = {
+          resume: "attach",
+          checkpoint: "preserve",
+          tighten: "document-state",
+          leave: "detach",
+        };
+        for (const [old, replacement] of Object.entries(replacements)) {
+          if (command === old || command.startsWith(old + " "))
+            throw new Error(`/context ${old} is retired; use /context ${replacement}`);
+        }
+        if (command === "attach") throw new Error("Usage: /context attach <selector>");
+        const selector = command.startsWith("attach ") ? command.slice(7).trim() : command;
         if (!selector) {
           const attachment = selected ? summary(await locate(root, selected)) : null;
           ctx.ui.notify(
             JSON.stringify({
               selected: attachment,
-              help: "Ask in chat to list/search projects or reusable knowledge with context; include_closed discovers completed work. Inspect candidates, then context attach selector (projects only), or /context resume <id>. Reads never attach/start. Create only on explicit user intent.",
+              help: "Ask in chat to list/search projects or reusable knowledge with context_discovery; include_closed discovers completed work. Inspect candidates, then context_session attach selector (projects only), or /context attach <selector>. Reads never attach/start. Create only on explicit user intent.",
               commands: choices,
             }),
             "info",

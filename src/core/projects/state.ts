@@ -128,7 +128,7 @@ export function rejectRetiredProject4Changes(input: unknown) {
     ].some((key) => Object.hasOwn(input, key))
   )
     throw new Error(
-      "Project4 findings, decisions and references are retired; read and update the Brief or owning topic with context_project_artifact. Read the source archive for historical provenance; use questions for unresolved approval needs.",
+      "Project4 findings, decisions and references are retired; read and update the Brief or owning topic with context_document. Read the source archive for historical provenance; use questions for unresolved approval needs.",
     );
 }
 export function validate(source: Todo): Todo {

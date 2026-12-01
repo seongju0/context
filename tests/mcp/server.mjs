@@ -55,9 +55,14 @@ try {
   assert.deepEqual(names, [...mcpToolNames].sort());
   // ListTools is the model-visible contract, not just a schema inventory.
   const descriptions = new Map(tools.map((tool) => [tool.name, tool.description]));
+  const { projectSetupGuidance } = await import("../../src/core/shared/guidance.ts");
+  assert.ok(
+    descriptions.get("context_project").includes(projectSetupGuidance),
+    "MCP exposes setup guidance before attachment",
+  );
   const contracts = [
     [
-      "context_project_search",
+      "context_search",
       [
         /metadata, questions/,
         /one-hop Brief\/topic/,
@@ -66,7 +71,7 @@ try {
       /Find saved findings, decisions/,
     ],
     [
-      "context_project_record",
+      "context_project",
       [
         /Read one saved question/,
         /record_id and expected_revision are required on every page/,
@@ -75,10 +80,13 @@ try {
       /evidence\/reference require index/,
     ],
     [
-      "context_project_checkpoint",
+      "context_project",
       [
+        /Project list\/search\/read\/create\/update\/read_question/,
+        /include_done includes done\/canceled/,
+        /ranks title exact\/phrase\/all terms, then mixed, then goal-only/,
         /metadata only: title, outcome, status, depends_on, questions and external_links/,
-        /context_project_artifact/,
+        /context_document save/,
         /Changed outcome requires explicit current-request approval_evidence/,
         /Retired.*rejected before replay/,
         /changed canonical URL clears old observations/,
@@ -87,7 +95,7 @@ try {
       /write evidence \{add|Approved decisions.*require approval_evidence|native confirmation/,
     ],
     [
-      "context_project_tighten",
+      "context_document",
       [
         /topic visibility/,
         /Brief\/archive cannot be hidden\/retired/,
@@ -96,7 +104,7 @@ try {
       /hide\/restore decisions|curate evidence by ID/,
     ],
     [
-      "context_project_artifact",
+      "context_document",
       [
         /Read Brief\/topic\/archive/,
         /Creation requires title, kind, description, lifecycle, required and body/,
@@ -134,11 +142,12 @@ try {
     }));
   const oldBytes = retainedBytes();
   const oldRead = await call("context_project", {
-    action: "get",
+    action: "read",
     selector: frozen.projects[0].id,
     view: "full",
   });
-  const rejectedOld = await call("context_project_checkpoint", {
+  const rejectedOld = await call("context_project", {
+    action: "update",
     id: frozen.projects[0].id,
     revision: 6,
     key: "old-accepted",
@@ -151,7 +160,7 @@ try {
   assert.deepEqual(
     (
       await call("context_project", {
-        action: "get",
+        action: "read",
         selector: frozen.projects[0].id,
         view: "full",
       })
@@ -160,11 +169,11 @@ try {
   );
 
   // 2. Unattached status & recap
-  const status0 = await call("context", { action: "status" });
+  const status0 = await call("context_session", { action: "status" });
   assert.equal(status0.isError, undefined);
   assert.equal(status0.structuredContent.selected, null);
 
-  const recap0 = await call("context_project_recap");
+  const recap0 = await call("context_recap");
   assert.equal(recap0.structuredContent.attached, false);
 
   // 3. Create project, attach, verify brief + AGY guidance (no Pi-only codemode/pi-history)
@@ -176,7 +185,7 @@ try {
   const projectId = created.structuredContent.todo.id;
   assert.ok(projectId);
 
-  const attached = await call("context", { action: "attach", selector: projectId });
+  const attached = await call("context_session", { action: "attach", selector: projectId });
   assert.equal(attached.structuredContent.selected, projectId);
   assert.equal(attached.structuredContent.brief.context_model, 3);
   assert.doesNotMatch(attached.structuredContent.guidance, /codemode|pi-history/);
@@ -187,31 +196,34 @@ try {
   assert.match(attached.structuredContent.guidance, /Read back affected excerpts before handoff/);
 
   // 4. Detach blocked until checkpoint or ack; malformed ack & malformed _session_id must NOT unlock detach
-  const blockedDetach = await call("context", { action: "detach" });
+  const blockedDetach = await call("context_session", { action: "detach" });
   assert.equal(blockedDetach.isError, true);
   assert.match(blockedDetach.content[0].text, /Checkpoint or acknowledge/);
 
-  const badAck = await call("context_project_ack", { id: projectId });
+  const badAck = await call("context_session", { action: "acknowledge", id: projectId });
   assert.equal(badAck.isError, true);
-  const badNumericSessionAck = await call("context_project_ack", {
+  const badNumericSessionAck = await call("context_session", {
+    action: "acknowledge",
     id: projectId,
     reason: "no_change",
     explanation: "Malformed numeric session ID",
     _session_id: 42,
   });
   assert.equal(badNumericSessionAck.isError, true);
-  const badOverlengthSessionAck = await call("context_project_ack", {
+  const badOverlengthSessionAck = await call("context_session", {
+    action: "acknowledge",
     id: projectId,
     reason: "no_change",
     explanation: "Malformed overlength session ID",
     _session_id: "x".repeat(201),
   });
   assert.equal(badOverlengthSessionAck.isError, true);
-  const stillBlockedDetach = await call("context", { action: "detach" });
+  const stillBlockedDetach = await call("context_session", { action: "detach" });
   assert.equal(stillBlockedDetach.isError, true);
 
   // Valid ack starting from unacknowledged state unlocks bookkeeping
-  const ackInitial = await call("context_project_ack", {
+  const ackInitial = await call("context_session", {
+    action: "acknowledge",
     id: projectId,
     reason: "no_change",
     explanation: "Verified initial attached state before checkpoint",
@@ -219,7 +231,8 @@ try {
   assert.equal(ackInitial.isError, undefined);
 
   // 5. Checkpoint with evidence, and verify approval gate on outcome change
-  const gated = await call("context_project_checkpoint", {
+  const gated = await call("context_project", {
+    action: "update",
     id: projectId,
     revision: 1,
     key: "cp-gated",
@@ -228,7 +241,8 @@ try {
   assert.equal(gated.isError, true);
   assert.match(gated.content[0].text, /approval_evidence/);
 
-  const cp = await call("context_project_checkpoint", {
+  const cp = await call("context_project", {
+    action: "update",
     id: projectId,
     revision: 1,
     key: "cp-1",
@@ -240,7 +254,7 @@ try {
   assert.equal(cp.structuredContent.evidence_ids, undefined);
 
   // 6. Malformed artifact action must reject without mutating revision or catalog
-  const badArt = await call("context_project_artifact", {
+  const badArt = await call("context_document", {
     action: "not-a-supported-action",
     id: projectId,
     revision: 2,
@@ -254,7 +268,7 @@ try {
   });
   assert.equal(badArt.isError, true);
   const unchangedAfterBadArt = await call("context_project", {
-    action: "get",
+    action: "read",
     selector: projectId,
     view: "active",
   });
@@ -265,8 +279,8 @@ try {
   );
 
   // 7. Artifact upsert + pinned line read + real anchored body_edits edit
-  const art = await call("context_project_artifact", {
-    action: "upsert",
+  const art = await call("context_document", {
+    action: "save",
     id: projectId,
     revision: 2,
     title: "MCP Design",
@@ -287,7 +301,7 @@ try {
     version,
   });
 
-  const lines = await call("context_project_artifact", {
+  const lines = await call("context_document", {
     action: "read",
     id: projectId,
     artifact_id: artifactId,
@@ -301,8 +315,8 @@ try {
     /^1:[a-f0-9]{16}\|Line one\n2:[a-f0-9]{16}\|Line two\n$/,
   );
   const line2Anchor = lines.structuredContent.body.split("\n")[1].split("|")[0];
-  const editedArt = await call("context_project_artifact", {
-    action: "upsert",
+  const editedArt = await call("context_document", {
+    action: "save",
     id: projectId,
     revision: 3,
     artifact_id: artifactId,
@@ -319,7 +333,7 @@ try {
   const editedVersion = editedArt.structuredContent.documents.find(
     (d) => d.id === artifactId,
   ).current_version;
-  const readEdited = await call("context_project_artifact", {
+  const readEdited = await call("context_document", {
     action: "read",
     id: projectId,
     artifact_id: artifactId,
@@ -329,32 +343,91 @@ try {
   assert.equal(readEdited.structuredContent.body, "Line one\nLine two updated\n");
 
   // 8. Exercise context_project_search, context_project_record, context_project_tighten, context_project_ack
-  const projSearch = await call("context_project_search", {
+  const projSearch = await call("context_search", {
     query: "Line two updated",
     selector: projectId,
   });
   assert.equal(projSearch.isError, undefined);
   assert.equal(projSearch.structuredContent.results.length, 1);
 
-  const recPage = await call("context_project_record", {
+  const recPage = await call("context_project", {
+    action: "read_question",
     id: projectId,
     expected_revision: 4,
-    source_kind: "question",
     record_id: cp.structuredContent.todo.open_questions[0].id,
   });
   assert.equal(recPage.isError, undefined);
   assert.match(recPage.structuredContent.body, /Stdio MCP server verified/);
+  const questionStart = await call("context_project", {
+    action: "read_question",
+    id: projectId,
+    expected_revision: 4,
+    record_id: cp.structuredContent.todo.open_questions[0].id,
+    limit: 8,
+  });
+  const { tool: questionTool, ...questionNext } = questionStart.structuredContent.read;
+  assert.equal(questionTool, "context_project");
+  assert.equal(questionNext.action, "read_question");
+  const questionContinuation = await call(questionTool, questionNext);
+  assert.equal(questionContinuation.isError, undefined);
+  assert.equal(
+    questionStart.structuredContent.body + questionContinuation.structuredContent.body,
+    recPage.structuredContent.body.slice(0, 16),
+  );
+  const bestEntities = await call("context_discovery", {
+    action: "search",
+    kind: "project",
+    scope_project_id: projectId,
+    query: "MCP",
+  });
+  const passages = await call("context_search", { selector: projectId, query: "MCP" });
+  assert.equal(
+    bestEntities.structuredContent.results.length,
+    1,
+    "discovery ranks one best entity hit",
+  );
+  assert(
+    passages.structuredContent.results.length >= 2,
+    "project-memory search retains multiple same-owner passages",
+  );
+  const { tool: projectTargetTool, ...projectTarget } =
+    bestEntities.structuredContent.results[0].read;
+  assert.equal((await call(projectTargetTool, projectTarget)).isError, undefined);
+  assert.equal(
+    (await call("context_session", { action: "status" })).structuredContent.selected.id,
+    projectId,
+  );
+  const beforeInvalid = (await call("context_project", { action: "read", selector: projectId }))
+    .structuredContent;
+  for (const [tool, args] of [
+    ["context_project", { action: "read", selector: projectId, changes: {} }],
+    [
+      "context_document",
+      { action: "read", id: projectId, artifact_id: artifactId, body: "forbidden" },
+    ],
+  ])
+    assert.equal((await call(tool, args)).isError, true);
+  assert.deepEqual(
+    (await call("context_project", { action: "read", selector: projectId })).structuredContent,
+    beforeInvalid,
+  );
 
-  const tightened = await call("context_project_tighten", {
+  const tightened = await call("context_document", {
+    action: "set_context_state",
     id: projectId,
     revision: 4,
     reason: "Test reversible tightening",
-    retire_artifacts: [artifactId],
+    retire: [artifactId],
   });
   assert.equal(tightened.isError, undefined);
   assert.equal(tightened.structuredContent.revision, 5);
+  assert.equal(
+    (await call(questionTool, questionNext)).isError,
+    true,
+    "continuations reject changed owners",
+  );
   const afterTighten = await call("context_project", {
-    action: "get",
+    action: "read",
     selector: projectId,
     view: "full",
   });
@@ -364,17 +437,17 @@ try {
   assert.equal(retiredArt.lifecycle, "reference");
   assert.equal(retiredArt.required, false);
   // Project get defaults full, unlike the unified context read default (active).
-  const defaultGet = await call("context_project", { action: "get", selector: projectId });
+  const defaultGet = await call("context_project", { action: "read", selector: projectId });
   assert.equal(defaultGet.isError, undefined);
   assert.deepEqual(defaultGet.structuredContent, afterTighten.structuredContent);
   const activeGet = await call("context_project", {
-    action: "get",
+    action: "read",
     selector: projectId,
     view: "active",
   });
-  const defaultRead = await call("context", {
+  const defaultRead = await call("context_project", {
     action: "read",
-    kind: "project",
+    view: "active",
     selector: projectId,
   });
   for (const response of [activeGet, defaultRead]) {
@@ -382,7 +455,8 @@ try {
     assert.ok(!response.structuredContent.documents.some((doc) => doc.artifact_id === artifactId));
   }
 
-  const ackOk = await call("context_project_ack", {
+  const ackOk = await call("context_session", {
+    action: "acknowledge",
     id: projectId,
     reason: "no_change",
     explanation: "Verified current state",
@@ -410,7 +484,7 @@ try {
       title: "MCP Notes",
       summary: "How MCP works",
       scope: "All hosts",
-      explanation: "Stdio JSON-RPC",
+      explanation: "Stdio JSON-RPC\n".repeat(1000),
     },
   });
   assert.equal(kbOk.isError, undefined);
@@ -434,12 +508,52 @@ try {
   assert.equal(listedLinks.isError, undefined);
   assert.equal(listedLinks.structuredContent.items.length, 1);
 
-  const found = await call("context", { action: "search", query: "Stdio JSON-RPC" });
+  const found = await call("context_discovery", { action: "search", query: "Stdio JSON-RPC" });
   assert.equal(found.structuredContent.results.length, 1);
   assert.equal(found.structuredContent.results[0].kind, "knowledge");
+  const { tool: knowledgeTool, ...knowledgeTarget } = found.structuredContent.results[0].read;
+  assert.equal(knowledgeTool, "context_knowledge");
+  const knowledgePage = await call(knowledgeTool, { ...knowledgeTarget, offset: 0, limit: 12000 });
+  assert.equal(knowledgePage.isError, undefined);
+  assert.equal(
+    knowledgePage.structuredContent.body.length,
+    12000,
+    "grouped schema admits full content pages",
+  );
+  const { tool: nextKnowledgeTool, ...nextKnowledge } = knowledgePage.structuredContent.read;
+  assert.equal((await call(nextKnowledgeTool, nextKnowledge)).isError, undefined);
+  for (const action of ["list", "history"]) {
+    assert.equal(
+      (
+        await call("context_knowledge", {
+          action,
+          ...(action === "history" ? { id: kbId } : {}),
+          limit: 51,
+        })
+      ).isError,
+      true,
+    );
+  }
+  for (const field of ["key", "fields", "approval_evidence"]) {
+    assert.equal(
+      (
+        await call("context_knowledge", {
+          action: "read",
+          id: kbId,
+          [field]: field === "fields" ? {} : "forbidden",
+        })
+      ).isError,
+      true,
+    );
+  }
+  const knowledgeList = await call("context_knowledge", { action: "list", limit: 50 });
+  const { tool: summaryTool, ...summaryTarget } = knowledgeList.structuredContent.items.find(
+    (item) => item.id === kbId,
+  ).read;
+  assert.equal((await call(summaryTool, summaryTarget)).structuredContent.section, "summary");
 
   // 8. Recap returns orientation bundle
-  const recap1 = await call("context_project_recap");
+  const recap1 = await call("context_recap");
   assert.equal(recap1.structuredContent.attached, true);
   assert.equal(recap1.structuredContent.selected, projectId);
   assert.match(
@@ -454,7 +568,7 @@ try {
   assert.ok(recap1.content[0].text.includes(recap1.structuredContent.brief.body));
 
   // 9. Detach succeeds after checkpoint/ack
-  const detached = await call("context", { action: "detach" });
+  const detached = await call("context_session", { action: "detach" });
   assert.equal(detached.isError, undefined);
   assert.equal(detached.structuredContent.detached, true);
 
@@ -523,15 +637,15 @@ try {
     })
   ).structuredContent.todo.id;
 
-  await call("context", { action: "attach", selector: projectId, _session_id: "conv-A" });
-  await call("context", { action: "attach", selector: projectB, _session_id: "conv-B" });
+  await call("context_session", { action: "attach", selector: projectId, _session_id: "conv-A" });
+  await call("context_session", { action: "attach", selector: projectB, _session_id: "conv-B" });
 
-  const statusA = await call("context", { action: "status", _session_id: "conv-A" });
-  const statusB = await call("context", { action: "status", _session_id: "conv-B" });
+  const statusA = await call("context_session", { action: "status", _session_id: "conv-A" });
+  const statusB = await call("context_session", { action: "status", _session_id: "conv-B" });
   assert.equal(statusA.structuredContent.selected.id, projectId);
   assert.equal(statusB.structuredContent.selected.id, projectB);
 
-  const recapA = await call("context_project_recap", { _session_id: "conv-A" });
+  const recapA = await call("context_recap", { _session_id: "conv-A" });
   assert.equal(recapA.structuredContent.selected, projectId);
   assert.equal(recapA.structuredContent.session_evidence.transcript_available, true);
   const excerpts = recapA.structuredContent.session_evidence.entries;
@@ -575,8 +689,8 @@ try {
     lateFinding +
     "\n";
   const largeBrief = largeCreated.structuredContent.documents.find((d) => d.role === "brief");
-  const briefSaved = await largeCall("context_project_artifact", {
-    action: "upsert",
+  const briefSaved = await largeCall("context_document", {
+    action: "save",
     id: largeId,
     revision: 1,
     artifact_id: largeBrief.id,
@@ -586,7 +700,8 @@ try {
   assert.equal(briefSaved.isError, undefined);
   assert.ok(briefSaved.content[0].text.length < 45000);
   assert.doesNotMatch(briefSaved.content[0].text, /LATE_ORIENTATION_FINDING/);
-  const largeCheckpoint = await largeCall("context_project_checkpoint", {
+  const largeCheckpoint = await largeCall("context_project", {
+    action: "update",
     id: largeId,
     revision: briefSaved.structuredContent.todo.revision,
     key: "large-orientation-metadata",
@@ -607,8 +722,8 @@ try {
   });
   assert.equal(largeCheckpoint.isError, undefined);
   const requiredBody = "REQUIRED_ORIENTATION_BODY\nRead from the text-delivered target.\n";
-  const largeArtifact = await largeCall("context_project_artifact", {
-    action: "upsert",
+  const largeArtifact = await largeCall("context_document", {
+    action: "save",
     id: largeId,
     revision: largeCheckpoint.structuredContent.todo.revision,
     title: "Required orientation source",
@@ -637,7 +752,7 @@ try {
   assert.equal(directReference.isError, undefined);
   const largeVersion = (
     await largeCall("context_project", {
-      action: "get",
+      action: "read",
       selector: largeId,
       view: "active",
     })
@@ -707,7 +822,10 @@ try {
     return orientation;
   }
 
-  const largeAttachResponse = await largeCall("context", { action: "attach", selector: largeId });
+  const largeAttachResponse = await largeCall("context_session", {
+    action: "attach",
+    selector: largeId,
+  });
   const largeAttached = readCompleteOrientation(largeAttachResponse);
   const { loadSession } = await import("../../src/mcp/session-store.ts");
   const deliveredBody = largeAttachResponse.content[0].text.slice(
@@ -720,14 +838,14 @@ try {
     "host guidance and envelope are outside the body estimate",
   );
   assert.equal(loadSession(largeSession).selected_meta.brief_tokens, loadedEstimate);
-  readCompleteOrientation(await largeCall("context", { action: "refresh" }));
+  readCompleteOrientation(await largeCall("context_session", { action: "refresh" }));
   assert.equal(loadSession(largeSession).selected_meta.brief_tokens, loadedEstimate);
   readCompleteOrientation(
-    await largeCall("context_project", { action: "resume", selector: largeId }),
+    await largeCall("context_session", { action: "attach", selector: largeId }),
   );
-  readCompleteOrientation(await largeCall("context_project", { action: "refresh" }));
+  readCompleteOrientation(await largeCall("context_session", { action: "refresh" }));
   const beforeRecapSession = loadSession(largeSession);
-  const largeRecap = readCompleteOrientation(await largeCall("context_project_recap"));
+  const largeRecap = readCompleteOrientation(await largeCall("context_recap"));
   assert.equal(largeRecap.brief.body, largeBody);
   assert.equal(largeRecap.required_artifacts, undefined);
   assert.deepEqual(
@@ -752,7 +870,7 @@ try {
 
   // Ordinary inspection stays bounded while its full programmatic value remains available.
   const largeGet = await largeCall("context_project", {
-    action: "get",
+    action: "read",
     selector: largeId,
     view: "active",
   });
@@ -785,12 +903,12 @@ try {
   try {
     await genericClient.connect(genericTransport);
     const genericStatus1 = await genericClient.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "status" },
     });
     assert.equal(genericStatus1.structuredContent.selected, null);
     const genericRecap = await genericClient.callTool({
-      name: "context_project_recap",
+      name: "context_recap",
       arguments: {},
     });
     assert.equal(genericRecap.structuredContent.attached, false);
@@ -799,7 +917,7 @@ try {
     // Attach a distinct project inside the generic MCP process, then update Antigravity workspace pointer;
     // generic MCP must retain its own attachment rather than following Antigravity's pointer.
     const genericAttached = await genericClient.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "attach", selector: projectB },
     });
     assert.equal(genericAttached.structuredContent.selected, projectB);
@@ -807,7 +925,7 @@ try {
     assert.ok(genericAttached.content[0].text.includes(genericAttached.structuredContent.title));
     registerWorkspaceSession("conv-C", { cwd: scratch, transcriptPath: agyTranscript });
     const genericStatus2 = await genericClient.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "status" },
     });
     assert.equal(genericStatus2.structuredContent.selected.id, projectB);
@@ -815,13 +933,13 @@ try {
     // The same completeness policy applies to generic MCP without changing its default session.
     readCompleteOrientation(
       await genericClient.callTool({
-        name: "context",
+        name: "context_session",
         arguments: { action: "attach", selector: largeId, _session_id: "generic-large" },
       }),
     );
     const genericLargeRecap = readCompleteOrientation(
       await genericClient.callTool({
-        name: "context_project_recap",
+        name: "context_recap",
         arguments: { _session_id: "generic-large" },
       }),
     );
@@ -837,7 +955,8 @@ try {
     outcome: "Replay ordering",
   });
   const capId = capCreated.structuredContent.todo.id;
-  const capFirst = await call("context_project_checkpoint", {
+  const capFirst = await call("context_project", {
+    action: "update",
     id: capId,
     revision: 1,
     key: "cap-first",
@@ -861,10 +980,10 @@ try {
     key: "cap-last",
     changes: { questions: [{ text: "Last question" }] },
   };
-  const capSaved = await call("context_project_checkpoint", capInput);
+  const capSaved = await call("context_project", { action: "update", ...capInput });
   assert.equal(capSaved.isError, undefined);
   assert.equal(capSaved.structuredContent.todo.open_questions.length, 80);
-  const capFull = await call("context_project", { action: "get", selector: capId, view: "full" });
+  const capFull = await call("context_project", { action: "read", selector: capId, view: "full" });
   assert.equal(capFull.isError, undefined);
   assert.deepEqual(capFull.structuredContent.todo, capSaved.structuredContent.todo);
   assert.equal(
@@ -875,8 +994,8 @@ try {
   assert.ok(capFull.content[0].text.length < JSON.stringify(capFull.structuredContent).length);
   assert.match(capFull.content[0].text, /Display truncated/);
   assert.deepEqual(
-    (await call("context_project_checkpoint", { ...capInput, revision: 999 })).structuredContent
-      .todo,
+    (await call("context_project", { action: "update", ...capInput, revision: 999 }))
+      .structuredContent.todo,
     capSaved.structuredContent.todo,
   );
   for (const changes of [
@@ -886,14 +1005,43 @@ try {
     { current_state: {} },
     { questions: [{ text: "Different digest" }] },
   ]) {
-    const denied = await call("context_project_checkpoint", { ...capInput, changes });
+    const denied = await call("context_project", { action: "update", ...capInput, changes });
     assert.equal(denied.isError, true);
     assert.deepEqual(
-      (await call("context_project", { action: "get", selector: capId, view: "full" }))
+      (await call("context_project", { action: "read", selector: capId, view: "full" }))
         .structuredContent.todo,
       capSaved.structuredContent.todo,
     );
   }
+
+  const resolvedQuestion = capSaved.structuredContent.todo.open_questions[0];
+  const capResolved = await call("context_project", {
+    action: "update",
+    id: capId,
+    revision: capSaved.structuredContent.todo.revision,
+    key: "resolve-evidence",
+    changes: {
+      questions: [
+        {
+          ...resolvedQuestion,
+          resolution: "Supported by this synthetic readback, not mere task completion",
+        },
+      ],
+    },
+  });
+  assert.equal(capResolved.isError, undefined);
+  const resolvedRead = {
+    action: "read_question",
+    id: capId,
+    expected_revision: capResolved.structuredContent.todo.revision,
+    record_id: resolvedQuestion.id,
+  };
+  assert.equal((await call("context_project", resolvedRead)).isError, true);
+  const fullQuestion = await call("context_project", { ...resolvedRead, view: "full", limit: 40 });
+  assert.equal(fullQuestion.isError, undefined);
+  const { tool: resolvedTool, ...resolvedNext } = fullQuestion.structuredContent.read;
+  assert.equal(resolvedNext.view, "full");
+  assert.equal((await call(resolvedTool, resolvedNext)).isError, undefined);
 
   // Shared external metadata journey, receipts, invalid rollback, replay and fresh readback.
   const metadataProject = (
@@ -903,7 +1051,7 @@ try {
       outcome: "No provider effects",
     })
   ).structuredContent.todo;
-  await call("context", {
+  await call("context_session", {
     action: "attach",
     selector: metadataProject.id,
     _session_id: "metadata",
@@ -927,13 +1075,13 @@ try {
     },
     _session_id: "metadata",
   };
-  const added = await call("context_project_checkpoint", addInput);
+  const added = await call("context_project", { action: "update", ...addInput });
   assert.equal(added.isError, undefined);
   const externalId = added.structuredContent.external_link_ids[0];
   assert.deepEqual(JSON.parse(added.content[0].text).external_link_ids, [externalId]);
   assert.deepEqual(
-    (await call("context_project_checkpoint", { ...addInput, revision: 99 })).structuredContent
-      .todo,
+    (await call("context_project", { action: "update", ...addInput, revision: 99 }))
+      .structuredContent.todo,
     added.structuredContent.todo,
   );
   for (const changes of [
@@ -962,7 +1110,8 @@ try {
       },
     },
   ]) {
-    const bad = await call("context_project_checkpoint", {
+    const bad = await call("context_project", {
+      action: "update",
       id: metadataProject.id,
       revision: 2,
       key: "bad-metadata",
@@ -971,16 +1120,23 @@ try {
     });
     assert.equal(bad.isError, true);
     assert.deepEqual(
-      (await call("context_project", { action: "get", selector: metadataProject.id, view: "full" }))
-        .structuredContent.todo,
+      (
+        await call("context_project", {
+          action: "read",
+          selector: metadataProject.id,
+          view: "full",
+        })
+      ).structuredContent.todo,
       added.structuredContent.todo,
     );
   }
   assert.equal(
-    (await call("context_project_checkpoint", { ...addInput, key: "stale-metadata" })).isError,
+    (await call("context_project", { action: "update", ...addInput, key: "stale-metadata" }))
+      .isError,
     true,
   );
-  const observed = await call("context_project_checkpoint", {
+  const observed = await call("context_project", {
+    action: "update",
     id: metadataProject.id,
     revision: 2,
     key: "metadata-observe",
@@ -996,7 +1152,7 @@ try {
   assert.equal(observed.isError, undefined);
   assert.equal(observed.structuredContent.todo.status, "in_progress");
   const freshObserved = await call("context_project", {
-    action: "get",
+    action: "read",
     selector: metadataProject.id,
     view: "full",
   });
@@ -1004,7 +1160,8 @@ try {
     status: "Done",
     observed_at: "2025-01-01T00:00:00Z",
   });
-  const removed = await call("context_project_checkpoint", {
+  const removed = await call("context_project", {
+    action: "update",
     id: metadataProject.id,
     revision: 3,
     key: "metadata-remove",
@@ -1013,13 +1170,13 @@ try {
   });
   assert.equal(removed.isError, undefined);
   assert.deepEqual(
-    (await call("context_project", { action: "get", selector: metadataProject.id, view: "full" }))
+    (await call("context_project", { action: "read", selector: metadataProject.id, view: "full" }))
       .structuredContent.todo.external_links,
     [],
   );
 
   console.log(
-    "PASS: Stdio MCP server integration tests (all 11 tools invoked, schema validation, anchored edits, parallel _session_id isolation, cross-host MCP isolation, AGY transcript recap)",
+    "PASS: Stdio MCP server integration tests (all eight tools invoked, schema validation, anchored edits, parallel _session_id isolation, cross-host MCP isolation, AGY transcript recap)",
   );
 } finally {
   await client.close().catch(() => {});

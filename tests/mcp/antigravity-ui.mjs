@@ -199,14 +199,14 @@ try {
 
     // Attach via MCP -> populates selected_meta and writes PLUGIN_DATA pointer
     const attached = await client.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "attach", selector: created.todo.id, _session_id: convId },
     });
     assert.equal(attached.isError, undefined);
 
     // Attach a second parallel conversation to sourceProject for multi-session sidecar coverage
     const attachedOther = await client.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "attach", selector: sourceProject.todo.id, _session_id: convOther },
     });
     assert.equal(attachedOther.isError, undefined);
@@ -242,8 +242,9 @@ try {
 
     // Checkpoint updates status & revision in selected_meta
     const cp = await client.callTool({
-      name: "context_project_checkpoint",
+      name: "context_project",
       arguments: {
+        action: "update",
         id: created.todo.id,
         revision: 2,
         key: "ui-cp-1",
@@ -281,7 +282,7 @@ try {
     // Observing A while required source B is still stale must NOT prematurely clear the drift badge
     const getA = await client.callTool({
       name: "context_project",
-      arguments: { action: "get", selector: created.todo.id, view: "active", _session_id: convId },
+      arguments: { action: "read", selector: created.todo.id, view: "active", _session_id: convId },
     });
     assert.equal(getA.isError, undefined);
     assert.match(
@@ -297,7 +298,7 @@ try {
     const getB = await client.callTool({
       name: "context_project",
       arguments: {
-        action: "get",
+        action: "read",
         selector: sourceProject.todo.id,
         view: "active",
         _session_id: convId,
@@ -428,7 +429,7 @@ try {
 
     // Refresh clears drift and bumps revision to 4
     const refreshed = await client.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "refresh", _session_id: convId },
     });
     assert.equal(refreshed.isError, undefined);
@@ -442,8 +443,9 @@ try {
 
     // Acknowledge and detach -> statusline returns empty output again
     await client.callTool({
-      name: "context_project_ack",
+      name: "context_session",
       arguments: {
+        action: "acknowledge",
         id: created.todo.id,
         reason: "no_change",
         explanation: "Finished UI test",
@@ -451,7 +453,7 @@ try {
       },
     });
     await client.callTool({
-      name: "context",
+      name: "context_session",
       arguments: { action: "detach", _session_id: convId },
     });
     assert.equal(

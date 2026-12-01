@@ -312,8 +312,8 @@ export type LinkListInput = {
 };
 function readTarget(kind: Endpoint["kind"], id: string) {
   return kind === "project"
-    ? { tool: "context", action: "read", kind, selector: id }
-    : { tool: "context", action: "read", kind, id };
+    ? { tool: "context_project", action: "read", selector: id, view: "active" }
+    : { tool: "context_knowledge", action: "read", id };
 }
 function endpointSummary(db: DatabaseSync, kind: Endpoint["kind"], id: string) {
   if (kind === "project") {

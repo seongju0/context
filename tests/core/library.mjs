@@ -62,7 +62,7 @@ function unchanged(operation, pattern) {
 }
 function readTarget(target) {
   const { tool, ...input } = target;
-  assert.equal(tool, "context");
+  assert.equal(tool, "context_knowledge");
   return read(root, input);
 }
 function allContent(input) {
@@ -914,13 +914,16 @@ try {
   assert.equal(memoryNext.results.length, 6);
   assert.equal(memoryNext.next_cursor, null);
   const recordHit = scoped.results.find((r) => r.id === grounded.todo.id);
-  assert.equal(recordHit.read.tool, "context_project_record");
+  assert.equal(recordHit.read.tool, "context_project");
+  assert.equal(recordHit.read.action, "read_question");
   assert(recordHit.read.offset > 0);
   assert(
-    (await readRecordPage(root, recordHit.read)).body.includes("SCOPE.NEEDLE grounded record"),
+    (await readRecordPage(root, { ...recordHit.read, source_kind: "question" })).body.includes(
+      "SCOPE.NEEDLE grounded record",
+    ),
   );
   const artifactHit = scoped.results.find((r) => r.id === artifactOnly.todo.id);
-  assert.equal(artifactHit.read.tool, "context_project_artifact");
+  assert.equal(artifactHit.read.tool, "context_document");
   assert.equal(artifactHit.read.artifact_id, artifactSource.artifact_id);
   assert(
     (

@@ -68,7 +68,7 @@ function main() {
       last_drift_key: driftKey,
       ...(nextMeta ? { selected_meta: nextMeta } : {}),
     });
-    const notice = `Saved project context changed outside this session's known reads/writes: ${JSON.stringify(changed)}. Read those items with context_project get view active (full for history), or call context refresh, before relying on stale grounding. Do not overwrite external changes blindly.`;
+    const notice = `Saved project context changed outside this session's known reads/writes: ${JSON.stringify(changed)}. Read those items with context_project read view active (full for history), or call context_session refresh, before relying on stale grounding. Do not overwrite external changes blindly.`;
     process.stdout.write(
       `${JSON.stringify({
         injectSteps: [{ systemMessage: { systemMessage: notice } }],

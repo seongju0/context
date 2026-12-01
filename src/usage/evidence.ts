@@ -1,7 +1,29 @@
 import { createHash } from "node:crypto";
 import { open, opendir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import { mcpToolNames, toolSchemas } from "../core/shared/schemas.ts";
+import { toolSchemas } from "../core/shared/schemas.ts";
+
+// Read-only analytics vocabulary: never registers executable aliases or rewrites history.
+const operations: Record<string, readonly string[]> = Object.fromEntries(
+  Object.entries(toolSchemas).map(([name, schema]) => [
+    name,
+    (schema.properties as Native).action?.enum ?? [],
+  ]),
+);
+const historical: Record<string, string[]> = {
+  context: ["status", "list", "search", "read", "attach", "refresh", "detach"],
+  context_project: ["status", "list", "search", "get", "create", "resume", "refresh", "leave"],
+  context_project_record: [],
+  context_project_checkpoint: [],
+  context_project_tighten: [],
+  context_project_ack: [],
+  context_project_artifact: ["read", "upsert"],
+  context_project_search: [],
+  context_project_recap: [],
+};
+for (const [name, actions] of Object.entries(historical))
+  operations[name] = [...new Set([...(operations[name] ?? []), ...actions])];
+const evidenceToolNames = new Set(Object.keys(operations));
 
 // Native records stay invocation-local; only whitelisted facts leave the readers.
 export type Native = Record<string, any>;
@@ -366,8 +388,8 @@ export function evidence(
 }
 export function toolName(value: unknown): string | undefined {
   if (typeof value !== "string") return;
-  if (mcpToolNames.has(value)) return value;
-  for (const base of mcpToolNames)
+  if (evidenceToolNames.has(value)) return value;
+  for (const base of evidenceToolNames)
     for (const namespace of ["context", "context_context"])
       for (const separator of ["_", "__", ":", "/"])
         if (
@@ -389,7 +411,17 @@ export function operation(
   };
   if (a) {
     if (/^context_project_(record|checkpoint|artifact|tighten|ack)$/.test(tool)) add(a.id);
-    if (["context_project", "context_project_search"].includes(tool)) add(a.selector);
+    if (tool === "context_project") {
+      if (["get", "resume", "read"].includes(a.action)) add(a.selector);
+      if (["update", "read_question"].includes(a.action)) add(a.id);
+    }
+    if (["context_project_search", "context_search"].includes(tool)) add(a.selector);
+    if (tool === "context_document") add(a.id);
+    if (tool === "context_session") {
+      if (a.action === "attach") add(a.selector);
+      if (a.action === "acknowledge") add(a.id);
+    }
+    if (tool === "context_discovery" && a.action === "search") add(a.scope_project_id);
     if (tool === "context") {
       if (a.action === "attach" || (a.action === "read" && a.kind === "project")) add(a.selector);
       if (a.action === "search") add(a.scope_project_id);
@@ -400,11 +432,8 @@ export function operation(
       for (const key of ["from", "to", "endpoint"]) if (a[key]?.kind === "project") add(a[key].id);
     }
   }
-  const schema = toolSchemas[tool as keyof typeof toolSchemas] as Native;
   const action =
-    typeof a?.action === "string" && schema.properties?.action?.enum?.includes(a.action)
-      ? a.action
-      : undefined;
+    typeof a?.action === "string" && operations[tool]?.includes(a.action) ? a.action : undefined;
   return {
     tool,
     ...(action ? { action } : {}),

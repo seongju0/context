@@ -5,7 +5,7 @@ description: Synthesize a concise, read-only status card for the currently attac
 
 # Context Recap
 
-1. Call `context_project_recap` for the attached project.
+1. Call `context_recap` for the attached project.
 2. Synthesize its returned evidence with relevant conversation into the shared status card:
 
 ```markdown
@@ -17,7 +17,7 @@ description: Synthesize a concise, read-only status card for the currently attac
 ### Preserved understanding
 - Brief understanding and uncertainty, with scoped agreement provenance from owning topics when consulted; historical archive is not current agreement.
 ### Artifacts to know
-- Document title/purpose plus `context_project_artifact` read target or stable reference.
+- Document title/purpose plus `context_document` read target or stable reference.
 ### Remaining
 - Pending work/decisions (not execution permission).
 ```

@@ -31,6 +31,85 @@ const { checkpointReceipt, artifactUpsertReceipt, validateArtifactUpsertParams }
 const { tighten } = await import("../../src/core/projects/tightening.ts");
 const { prepareArtifactDelegation, readDelegatedArtifactPage } =
   await import("../../src/core/projects/delegation.ts");
+const { validateProjectInput, validateDocumentInput, validateSessionInput } =
+  await import("../../src/core/projects/inputs.ts");
+const { validateKnowledgeInput } = await import("../../src/core/knowledge/library.ts");
+const { toolSchemas, validateSchema } = await import("../../src/core/shared/schemas.ts");
+// One shared owner of per-action shapes/bounds. No store/consent/UI involved.
+const shapeId = randomUUID();
+for (const [validate, valid] of [
+  [validateProjectInput, { action: "list", include_done: true }],
+  [validateProjectInput, { action: "search", query: "fictional" }],
+  [validateProjectInput, { action: "read", selector: shapeId }],
+  [validateProjectInput, { action: "create", title: "Fictional", outcome: "Bounded" }],
+  [validateProjectInput, { action: "update", id: shapeId, revision: 1, key: "retry", changes: {} }],
+  [
+    validateProjectInput,
+    {
+      action: "read_question",
+      id: shapeId,
+      expected_revision: 1,
+      record_id: shapeId,
+      limit: 12000,
+    },
+  ],
+  [validateDocumentInput, { action: "read", id: shapeId, artifact_id: shapeId, limit: 12000 }],
+  [validateDocumentInput, { action: "save", id: shapeId, revision: 1, body: "Fictional" }],
+  [
+    validateDocumentInput,
+    { action: "set_context_state", id: shapeId, revision: 1, reason: "Explicit", hide: [shapeId] },
+  ],
+]) {
+  validate(valid);
+  assert.throws(() => validate({ ...valid, unknown: true }), /Unknown field/);
+}
+for (const [validate, invalid] of [
+  [validateProjectInput, { action: "read", selector: shapeId, changes: {} }],
+  [
+    validateProjectInput,
+    {
+      action: "read_question",
+      id: shapeId,
+      expected_revision: 1,
+      record_id: shapeId,
+      title: "Forbidden",
+    },
+  ],
+  ...["body", "key", "approval_evidence"].map((field) => [
+    validateDocumentInput,
+    { action: "read", id: shapeId, artifact_id: shapeId, [field]: "Forbidden" },
+  ]),
+  [
+    validateProjectInput,
+    { action: "read_question", id: shapeId, expected_revision: 1, record_id: shapeId, index: 0 },
+  ],
+  [
+    validateDocumentInput,
+    { action: "set_context_state", id: shapeId, revision: 1, reason: "Explicit", decisions: [] },
+  ],
+  [
+    validateSessionInput,
+    { action: "acknowledge", id: shapeId, reason: "no_change", explanation: " " },
+  ],
+])
+  assert.throws(() => validate(invalid));
+const contentShape = { action: "read", id: shapeId, section: "content", limit: 12000 };
+validateSchema(toolSchemas.context_knowledge, contentShape);
+validateKnowledgeInput(contentShape);
+for (const action of ["list", "history"]) {
+  const input = { action, ...(action === "history" ? { id: shapeId } : {}), limit: 51 };
+  validateSchema(toolSchemas.context_knowledge, input); // wide grouped schema is not a domain widening
+  assert.throws(() => validateKnowledgeInput(input), /limit.*50/);
+  validateKnowledgeInput({ ...input, limit: 50 });
+}
+for (const action of ["list", "read", "history"]) {
+  const input = { action, ...(action !== "list" ? { id: shapeId } : {}) };
+  for (const field of ["fields", "key", "approval_evidence"])
+    assert.throws(() =>
+      validateKnowledgeInput({ ...input, [field]: field === "fields" ? {} : "Forbidden" }),
+    );
+}
+
 const authority = {
   session_id: "synthetic-session",
   approval_evidence: "Synthetic test scoped maintenance request",

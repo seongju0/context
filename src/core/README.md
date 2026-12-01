@@ -37,7 +37,7 @@ Document ordinals are nonnegative and unique per owner. Brief is ordinal0 and ex
 
 ## Read, load and edit
 
-`projects/session.ts` owns `projectReadView` for active/full project get and the discovery facade. Orientation context_model3 is `{selected,project:{directory,context,dependency},brief,document_index,grounding,prerequisites,links,watch}`. Exactly one selected Brief descriptor/body is inline; its body is not duplicated in project.context. The generated index includes only explicitly enrolled, non-hidden current topics plus the selected owner's immutable archive descriptor when present. Removing a ref removes topic enrollment. Own intrinsic Brief is not repeated in the index. Archive is a labelled historical descriptor exception, not a current governing topic.
+`projects/session.ts` owns `projectReadView` for active/full project reads. `context_project read` defaults full; regenerated discovery/link targets explicitly use active. Shared per-action validators in `projects/inputs.ts` reject irrelevant project/document fields in both adapters before reads/UI; consent and exact accepted replay remain with domain owners. Orientation context_model3 is `{selected,project:{directory,context,dependency},brief,document_index,grounding,prerequisites,links,watch}`. Exactly one selected Brief descriptor/body is inline; its body is not duplicated in project.context. The generated index includes only explicitly enrolled, non-hidden current topics plus the selected owner's immutable archive descriptor when present. Removing a ref removes topic enrollment. Own intrinsic Brief is not repeated in the index. Archive is a labelled historical descriptor exception, not a current governing topic.
 
 Direct project-grounding loads only that source's compact metadata and Brief in one hop, not its topics/archive/neighbors. Topic counts use stored revision metadata, not body reads. `projects/brief.ts` renders complete deterministic Markdown with safe literal blocks and residual metadata; it does not summarize, infer approval or choose different sources. Recap is read-only saved orientation plus bounded host-owned session evidence, not live verification or automatic progress prose.
 
@@ -50,7 +50,7 @@ Descriptors are source-qualified: `{source_owner_id,artifact_id,role,kind,format
 - Compact save receipt is flat `{saved:true,revision,artifact_id,version,status?}`; full structured output retains refreshed SQL metadata. saveArtifact returns the affected ID directly, never inferred by list order.
 - After uncertain writes inspect current catalog/body before retrying. No automatic rebase, multi-document atomicity or guaranteed undo.
 
-Question-only `context_project_record` retains bounded revision-pinned reads. Literal search covers metadata/questions and direct explicit Brief/topic sources; archive body is full-view historical provenance only. No reconstructed decision query, FTS or recursive neighbor search. Tighten hides/restores/retires topics; unhiding a reference/superseded topic does not promote lifecycle. Refs remain context_link's responsibility.
+Question-only `context_project action=read_question` retains bounded revision-pinned reads. Literal search covers metadata/questions and direct explicit Brief/topic sources; archive body is full-view historical provenance only. No reconstructed decision query, FTS or recursive neighbor search. Tighten hides/restores/retires topics; unhiding a reference/superseded topic does not promote lifecycle. Refs remain context_link's responsibility.
 
 ## Maintaining current understanding
 

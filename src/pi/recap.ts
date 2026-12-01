@@ -6,7 +6,7 @@ import type { RecapMarkdownInput } from "../core/projects/brief.ts";
 
 export { recapFormat };
 
-export const recapRequest = `Call context_project_recap for the attached project, then synthesize its evidence with relevant conversation into the shared status card. This is read-only: do not save, refresh, acknowledge, change progress or begin implementation. Retrieve missing evidence only as needed through existing read/search tools.\n\n${recapFormat}`;
+export const recapRequest = `Call context_recap for the attached project, then synthesize its evidence with relevant conversation into the shared status card. This is read-only: do not save, refresh, acknowledge, change progress or begin implementation. Retrieve missing evidence only as needed through existing read/search tools.\n\n${recapFormat}`;
 
 export async function recap(
   root: string,
