@@ -10,8 +10,8 @@ Context gives that understanding a home outside any one conversation. It helps a
 
 ## What it keeps
 
-- **Projects:** goals, findings, decisions, open questions, and prerequisites for an independent outcome.
-- **Artifacts:** substantial research and design documents, with immutable revisions and version-pinned reads and edits.
+- **Projects:** identity, goal, status, open questions, prerequisites and qualified external relationships.
+- **Brief and documents:** one canonical Markdown Brief for concise understanding, topic documents for detailed contracts/reasons/approval provenance, and a generated source-qualified index. SQL owns metadata and immutable body revisions; project JSON has no duplicate catalog or decision register.
 - **External links:** tracker-agnostic relationship metadata and recorded observations; agents use existing authorized tools for external actions. Context never fetches or synchronizes providers.
 - **Knowledge:** reusable understanding maintained separately from projects, with its own sources, scope, and history. Creating or promoting knowledge requires an explicit user request.
 
@@ -36,23 +36,29 @@ The library owns validation, revision checks, history, and transactional storage
 
 The Pi extension and the MCP server used by the Antigravity plugin expose the same 11 tools:
 
-| Tool                         | Purpose                                                                                                 |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `context`                    | Discover projects and reusable knowledge; attach, refresh, or detach a project.                         |
-| `context_project`            | Create, list, search, and inspect projects; manage attachment and prerequisites.                        |
-| `context_project_recap`      | Gather read-only grounding for a project status recap.                                                  |
-| `context_project_search`     | Search saved findings, decisions, questions, references, and artifact text.                             |
-| `context_project_record`     | Read one saved record in bounded, revision-pinned pages.                                                |
-| `context_project_checkpoint` | Save findings, decisions, questions, prerequisites, external links, and project-state changes.          |
-| `context_project_artifact`   | Read or maintain substantial research/design documents, including pinned line reads and anchored edits. |
-| `context_project_tighten`    | Maintain brief visibility through explicit hide/restore and curation operations.                        |
-| `context_project_ack`        | Record that reconciliation needs no change, or that approval is needed.                                 |
-| `context_knowledge`          | Explicitly create and maintain reusable knowledge, including review, supersession, and history.         |
-| `context_link`               | Maintain internal associations and required-context references.                                         |
+| Tool                         | Purpose                                                                                               |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `context`                    | Discover projects and reusable knowledge; attach, refresh, or detach a project.                       |
+| `context_project`            | Create, list, search, and inspect projects; manage attachment and prerequisites.                      |
+| `context_project_recap`      | Gather read-only grounding for a project status recap.                                                |
+| `context_project_search`     | Search project metadata, questions and enrolled document text.                                        |
+| `context_project_record`     | Read one saved question in bounded, revision-pinned pages.                                            |
+| `context_project_checkpoint` | Save metadata, questions, prerequisites and external links; outcome changes require consent.          |
+| `context_project_artifact`   | Read Brief/topic/source documents; maintain Brief/topics with strict version pins and anchored edits. |
+| `context_project_tighten`    | Maintain topic visibility through explicit hide/restore/retirement.                                   |
+| `context_project_ack`        | Record that reconciliation needs no change, or that approval is needed.                               |
+| `context_knowledge`          | Explicitly create and maintain reusable knowledge, including review, supersession, and history.       |
+| `context_link`               | Maintain internal associations and required-context references.                                       |
 
 The tools advertise their parameter schemas and permission requirements to the agent. Pi also supplies the human-facing `/context` command; it is not another agent tool. Session tasks, session-history search, and subagent orchestration belong to separate extensions. External links are checkpoint metadata, not a provider-sync capability.
 
 Delegated children using the optional [scoped reader](src/pi/README.md#subagent-scoped-reader-boundary) receive only assigned, version-pinned artifact reads—not the full tool set. See the [Pi guide](src/pi/README.md), [Antigravity plugin guide](src/antigravity/README.md), and [MCP guide](src/mcp/README.md) for host-specific setup and lifecycle behavior, and the [core guide](src/core/README.md#maintaining-current-understanding) for an example of keeping saved understanding current.
+
+## Format and activation boundary
+
+This checkout targets SQLite schema4 / Project5 and orientation `context_model:3`. Source implementation and synthetic checks do not mean an installed client or live store has adopted it. Ordinary reads never migrate older stores. Existing schema2 stores must use the retained explicit schema2→3 external-links command, then the explicit schema3→4 project-memory command; intermediate schema3 is not a current-runtime fallback. See the [cutover guide](src/core/README.md#explicit-all-project-cutover).
+
+Migration is clean **format**, not semantic curation or identical initial exposure: former findings seed the Brief; exact pre-cutover owner JSON becomes an immutable, on-demand source archive. Its body may exceed 100000 characters solely as migration-preserved source, never as an increase to editable Brief/topic bounds. Read historical source when current documents do not explain a governing constraint; do not infer currentness or approval, and ask on contradictions.
 
 ## Installation
 

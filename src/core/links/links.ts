@@ -2,10 +2,10 @@
  * Explicit associations (`context_links`), immutable link revision history,
  * one-hop required-context references (`context_refs`), and shared `validateLinkInput`.
  */
+import { documentBytes } from "../projects/documents.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  artifactBytes,
   readRows,
   updateOwner,
   validateReferences,
@@ -285,9 +285,9 @@ export function writeReference(
         for (const ref of item.todo.context_refs)
           if (ref.kind === "artifact") {
             const source = rows.find((row) => row.todo.id === ref.source_owner_id)!;
-            const artifact = source.todo.artifacts.find((a) => a.id === ref.artifact_id)!;
+            const artifact = source.documents.find((a) => a.id === ref.artifact_id)!;
             if (artifact.lifecycle === "current" && artifact.required)
-              artifactBytes(db, source.todo.id, artifact.path);
+              documentBytes(db, source.todo.id, artifact.id, artifact.current_version);
           }
         item.todo.revision++;
         item.todo.updated_at = new Date().toISOString();

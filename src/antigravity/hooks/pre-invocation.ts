@@ -26,7 +26,7 @@ function main() {
       for (const watched of state.watch) {
         const row = db.prepare("SELECT id,document FROM owners WHERE id=?").get(watched.id);
         if (!row) continue;
-        const current = decodeOwner(resolvedRoot, row);
+        const current = decodeOwner(db, resolvedRoot, row);
         if (current.todo.revision !== watched.revision) {
           diffs.push({ id: current.todo.id, revision: current.todo.revision });
         }

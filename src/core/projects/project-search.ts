@@ -29,6 +29,9 @@ type Hit = Partial<Provenance> & {
   evidence_id?: string;
   artifact_id?: string;
   artifact_version?: string;
+  role?: string;
+  format?: string;
+  read_only?: boolean;
   lifecycle?: string;
   excerpt: string;
   read: Record<string, unknown>;
@@ -66,6 +69,7 @@ export async function searchKnowledge(
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20)
     throw new Error("limit must be between 1 and 20");
   const view = input.view ?? "active";
+  if (view !== "active" && view !== "full") throw new Error("Invalid view");
   signal?.throwIfAborted();
   const owner = input.selector ? await locate(root, input.selector) : undefined;
   const scope = owner?.todo.id ?? null;
@@ -161,7 +165,7 @@ export async function collectKnowledgeMatches(
       if (view === "active" && !record.in_active_context) continue;
       const { text, ...metadata } = record;
       add(
-        `${record.source_kind}/${record.index ?? record.record_id}`,
+        `${record.source_kind}/${record.record_id}`,
         record.source_kind,
         text,
         {
@@ -176,10 +180,18 @@ export async function collectKnowledgeMatches(
         !record.in_active_context,
       );
     }
-    for (const artifact of todo.artifacts) {
+    if (!owner || todo.id === scope || grounding.has(todo.id))
+      for (const field of ["title", "outcome"] as const)
+        add(field, field, todo[field], {
+          in_active_context: true,
+          inactive_reasons: [],
+          read: { tool: "context_project", action: "get", selector: todo.id, view },
+        });
+    for (const artifact of row.documents) {
       if (
         owner &&
         todo.id !== scope &&
+        !(grounding.has(todo.id) && artifact.role === "brief") &&
         !artifactRefs.some(
           (ref) => ref.source_owner_id === todo.id && ref.artifact_id === artifact.id,
         )
@@ -188,7 +200,7 @@ export async function collectKnowledgeMatches(
       const provenance = artifactProvenance(todo, artifact);
       if (view === "active" && !provenance.in_active_context) continue;
       signal?.throwIfAborted();
-      const body = await readArtifact(root, row, artifact.id);
+      const body = await readArtifact(root, row, artifact.id, artifact.current_version);
       signal?.throwIfAborted();
       const bodyMatch = body.toLowerCase().indexOf(query);
       add(
@@ -197,7 +209,10 @@ export async function collectKnowledgeMatches(
         [artifact.title, artifact.description, body].join("\n"),
         {
           artifact_id: artifact.id,
-          artifact_version: artifact.path,
+          artifact_version: artifact.current_version,
+          role: artifact.role,
+          format: artifact.format,
+          read_only: artifact.role === "archive",
           lifecycle: artifact.lifecycle,
           ...provenance,
           match_field: bodyMatch >= 0 ? "body" : "metadata",
@@ -209,7 +224,7 @@ export async function collectKnowledgeMatches(
             action: "read",
             id: todo.id,
             artifact_id: artifact.id,
-            expected_version: artifact.path,
+            expected_version: artifact.current_version,
             offset: Math.max(0, bodyMatch - 80),
           },
         },

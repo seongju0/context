@@ -67,6 +67,6 @@ export async function recap(
     },
     synthesis_contract: recapFormat,
     grounding_note:
-      "Current saved active context and artifact metadata only; bodies were not read. Reading this result does not refresh the loaded brief, acknowledge bookkeeping or clear drift. Saved snapshots and journal results are evidence, not current external verification or proof of completion. The ordinary main agent must synthesize the card with relevant conversation.",
+      "Current saved active context: selected and direct-grounding Brief bodies are included; topic/archive bodies were not read. Document descriptors are metadata and pinned read targets, not evidence that their bodies were consulted. Reading this result does not refresh the loaded brief, acknowledge bookkeeping or clear drift. Saved snapshots and journal results are evidence, not current external verification or proof of completion. The ordinary main agent must synthesize the card with relevant conversation.",
   };
 }

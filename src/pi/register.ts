@@ -15,6 +15,7 @@ import { Type } from "typebox";
 import {
   applyChanges,
   needsApproval,
+  rejectRetiredProject4Changes,
   statuses,
   type Changes,
   type Todo,
@@ -34,7 +35,7 @@ import { searchKnowledge } from "../core/projects/project-search.ts";
 import { readRecordPage } from "../core/projects/records.ts";
 import { tighten, type TighteningInput } from "../core/projects/tightening.ts";
 import {
-  compact,
+  projectReadView,
   guidance,
   restoreSelection,
   resumeBundle,
@@ -43,12 +44,7 @@ import {
 } from "../core/projects/session.ts";
 import { recap, recapFormat, recapRequest } from "./recap.ts";
 import { renderOrientationMarkdown, renderRecapMarkdown } from "../core/projects/brief.ts";
-import {
-  effects,
-  dependencyView,
-  dependencyState,
-  prerequisites,
-} from "../core/projects/dependencies.ts";
+import { dependencyView, dependencyState, prerequisites } from "../core/projects/dependencies.ts";
 import { validateContextInput, contextOperation } from "../core/discovery/discovery.ts";
 import { validateKnowledgeInput, knowledgeOperation } from "../core/knowledge/library.ts";
 import {
@@ -97,27 +93,14 @@ import {
   type CompactionMarker,
 } from "./compaction.ts";
 
-const PROJECT_TOOL_API = 2;
+const PROJECT_TOOL_API = 3;
 const enumOf = (values: readonly string[]) => Type.String({ enum: [...values] });
 const str = (maxLength = 2000) => Type.String({ minLength: 1, maxLength });
 const id = Type.String({ pattern: "^[a-f0-9]{8}-[a-f0-9-]{27}$" });
-const strings = Type.Array(str(), { maxItems: 30 });
 const revision = Type.Integer({ minimum: 1 });
-const evidenceSchema = Type.Object(
-  {
-    add: Type.Optional(strings),
-    update: Type.Optional(
-      Type.Array(Type.Object({ id, text: str() }, { additionalProperties: false }), {
-        maxItems: 30,
-      }),
-    ),
-    remove: Type.Optional(Type.Array(id, { maxItems: 30, uniqueItems: true })),
-  },
-  { additionalProperties: false },
-);
-// Rejection-only: execution returns actionable recovery rather than an unknown-field error.
+// Retired inputs reach the actionable domain diagnostic without executing old writes.
 const retiredCurrentState = Type.Optional(
-  Type.Unknown({ description: "RETIRED: always rejected; use evidence add/update/remove" }),
+  Type.Unknown({ description: "RETIRED: use the Brief or owning topic" }),
 );
 const observationSchema = Type.Object(
   {
@@ -181,26 +164,11 @@ const changesSchema = Type.Object(
     title: Type.Optional(str(300)),
     outcome: Type.Optional(str(3000)),
     status: Type.Optional(enumOf(statuses)),
-    evidence: Type.Optional(evidenceSchema),
+    evidence: retiredCurrentState,
     current_state: retiredCurrentState,
     depends_on: Type.Optional(Type.Array(id, { maxItems: 100, uniqueItems: true })),
-    references: Type.Optional(strings),
-    decisions: Type.Optional(
-      Type.Array(
-        Type.Object(
-          {
-            id: Type.Optional(id),
-            summary: str(),
-            rationale: str(),
-            approval: enumOf(["draft", "approved"]),
-            evidence: strings,
-            supersedes: Type.Optional(id),
-          },
-          { additionalProperties: false },
-        ),
-        { maxItems: 80 },
-      ),
-    ),
+    references: retiredCurrentState,
+    decisions: retiredCurrentState,
     questions: Type.Optional(
       Type.Array(
         Type.Object(
@@ -236,8 +204,8 @@ function result(data: unknown, display: unknown = data) {
   };
 }
 
-// Historical model1 payloads remain journal data, never current grounding. A model2
-// boundary is reused only with compatible boundary markers and a complete source-qualified watch.
+// Old envelopes remain historical journal data, never Project5 grounding.
+// Reuse only model3 boundaries with a complete source-qualified watch.
 function parseOrientation(content: string): Awaited<ReturnType<typeof resumeBundle>> | undefined {
   try {
     const value = JSON.parse(
@@ -246,18 +214,25 @@ function parseOrientation(content: string): Awaited<ReturnType<typeof resumeBund
       )[1],
     );
     if (
-      value.context_model !== 2 ||
+      value.context_model !== 3 ||
       typeof value.selected !== "string" ||
-      value.project?.context?.version !== 4 ||
+      value.project?.context?.version !== 5 ||
       value.project?.context?.type !== "project" ||
       typeof value.project?.directory !== "string" ||
-      ![
-        value.grounding,
-        value.artifact_catalog,
-        value.required_artifacts,
-        value.prerequisites,
-        value.watch,
-      ].every(Array.isArray) ||
+      ![value.grounding, value.document_index, value.prerequisites, value.watch].every(
+        Array.isArray,
+      ) ||
+      value.brief?.role !== "brief" ||
+      value.brief?.source_owner_id !== value.selected ||
+      typeof value.brief?.body !== "string" ||
+      typeof value.brief?.version !== "string" ||
+      value.document_index.some((entry: any) => entry?.role === "brief") ||
+      value.grounding.some(
+        (entry: any) =>
+          entry?.brief?.role !== "brief" ||
+          typeof entry.brief.body !== "string" ||
+          typeof entry.brief.version !== "string",
+      ) ||
       !Array.isArray(value.links?.items) ||
       !value.watch.some((watch: any) => watch.id === value.selected) ||
       value.watch.some(
@@ -275,7 +250,7 @@ function parseOrientation(content: string): Awaited<ReturnType<typeof resumeBund
 }
 // Persisted boundaries remain canonical JSON; only ordinary model requests see this clone.
 function modelBoundary(note: ContextNote): ContextNote {
-  if (note.customType !== contextType || note.details.brief_format !== "markdown-v1") return note;
+  if (note.customType !== contextType || note.details.brief_format !== "markdown-v2") return note;
   const bundle = parseOrientation(note.content);
   if (!bundle) throw new Error("Cannot render marked project context: invalid saved orientation");
   const marker =
@@ -449,7 +424,7 @@ export function registerContext(pi: ExtensionAPI) {
       details: {
         load_id: randomUUID(),
         anchor_version: 2,
-        context_model: 2,
+        context_model: 3,
         project_tool_api: PROJECT_TOOL_API,
       },
       timestamp: Date.now(),
@@ -474,9 +449,9 @@ export function registerContext(pi: ExtensionAPI) {
       details: {
         load_id: randomUUID(),
         anchor_version: 2,
-        context_model: 2,
+        context_model: 3,
         project_tool_api: PROJECT_TOOL_API,
-        brief_format: "markdown-v1",
+        brief_format: "markdown-v2",
       },
       timestamp: Date.now(),
     };
@@ -530,7 +505,7 @@ export function registerContext(pi: ExtensionAPI) {
       if (
         anchors.has(saved.details?.load_id) &&
         saved.details.anchor_version === 2 &&
-        saved.details.context_model === 2 &&
+        saved.details.context_model === 3 &&
         saved.details.project_tool_api === PROJECT_TOOL_API &&
         (saved.customType === detachedType || payload)
       ) {
@@ -647,16 +622,11 @@ export function registerContext(pi: ExtensionAPI) {
       !ctx.hasUI ||
       !(await ctx.ui.confirm(
         "Approve project direction change?",
-        JSON.stringify(
-          { todo: todo.title, outcome: changes.outcome, decisions: changes.decisions },
-          null,
-          2,
-        ),
+        JSON.stringify({ project: todo.title, outcome: changes.outcome }, null, 2),
       ))
     )
-      throw new Error(
-        "Changed outcome/approved decisions require interactive sign-off. Preserve a draft or ask the user first.",
-      );
+      throw new Error("Changed outcome requires explicit user approval or native confirmation.");
+    return { session_id: ctx.sessionManager.getSessionId() };
   }
   pi.on("session_start", async (_event, ctx) => restore(ctx));
   pi.on("session_tree", async (_event, ctx) => restore(ctx));
@@ -1121,7 +1091,7 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project",
     label: "Context project",
     description:
-      "Task-owned durable memory for fresh/parallel sessions, not an execution diary. Before substantial enduring work, use the relevant attached project; status reports the attachment (selected metadata or null) without changing it. Resolve a supplied project ID/linked issue URL or search recognizable goals, inspect candidates and resume a clear existing match; get alone does not attach. Ask on ambiguity or before switching from another task. Create only with explicit user intent; honor tracking opt-out. Preserve consequential understanding during the work turn and reusable research/design with context_project_checkpoint/context_project_artifact, not a competing /tmp project summary or per-turn diary. list returns flat summaries with goals and independent-project metadata (excludes done/canceled unless include_done). search requires query and searches current saved titles/goals across all statuses; optional status/type filter exactly, include_done is list-only. Case/punctuation-insensitive literal terms must all occur across title/goal; ranks title exact/phrase/all terms, then mixed, then goal-only. No fuzzy matching, parent-text inheritance, facts/decisions/artifact-body or obsolete wording search. search/list/get never attach or start work. get defaults to view full (history), view active uses resume visibility. resume loads explicit direct-reference context once; refresh explicitly replaces the attached brief. Reads/writes do not refresh it. Use a durable recognizable outcome title in natural domain terms, distinguishing siblings; outcome concisely states goal, ownership, inclusions and important exclusions, with detailed contracts in design. Keep recognizable wording through progress/completion, not phases, receipts or Done. Revise only for agreed responsibility changes or materially clearer wording; no aliases, keyword stuffing or rename ritual. Label clarification cannot silently change scope or authorize execution. selection never starts implementation; resuming done work leaves it done. depends_on manages store-wide project prerequisites; reads expose readiness/downstream effects. Use context_project_checkpoint for consequential understanding and context_project_artifact for reusable Markdown documents.",
+      "Task-owned durable memory for fresh/parallel sessions, not an execution diary. Before substantial enduring work, use the relevant attached project; status reports the attachment (selected metadata or null) without changing it. Resolve a supplied project ID/linked issue URL or search recognizable goals, inspect candidates and resume a clear existing match; get alone does not attach. Ask on ambiguity or before switching from another task. Create only with explicit user intent; honor tracking opt-out. Preserve consequential understanding during the work turn and reusable research/design with context_project_checkpoint/context_project_artifact, not a competing /tmp project summary or per-turn diary. list returns flat summaries with goals and independent-project metadata (excludes done/canceled unless include_done). search requires query and searches current saved titles/goals across all statuses; optional status/type filter exactly, include_done is list-only. Case/punctuation-insensitive literal terms must all occur across title/goal; ranks title exact/phrase/all terms, then mixed, then goal-only. No fuzzy matching, parent-text inheritance, facts/decisions/artifact-body or obsolete wording search. search/list/get never attach or start work. get defaults to full metadata, including retained topics and resolved questions; active excludes inactive material. The unified context read instead defaults to active. Neither get view includes document bodies. resume loads explicit direct-reference context once; refresh explicitly replaces the attached brief. Reads/writes do not refresh it. Use a durable recognizable outcome title in natural domain terms, distinguishing siblings; outcome concisely states goal, ownership, inclusions and important exclusions, with detailed contracts in design. Keep recognizable wording through progress/completion, not phases, receipts or Done. Revise only for agreed responsibility changes or materially clearer wording; no aliases, keyword stuffing or rename ritual. Label clarification cannot silently change scope or authorize execution. selection never starts implementation; resuming done work leaves it done. depends_on manages store-wide project prerequisites; reads expose readiness/downstream effects. Use context_project_checkpoint for metadata/questions/external_links; use context_project_artifact for the intrinsic Brief and owning Markdown topics. No live decision register or finding writes.",
     promptSnippet:
       "Establish task-owned durable memory before substantial work; inspect attachment with status, resume existing work and preserve consequential understanding.",
     parameters: object({
@@ -1178,11 +1148,8 @@ export function registerContext(pi: ExtensionAPI) {
           if (!params.selector) throw new Error("selector required");
           const item = await locate(root, params.selector);
           observe(item);
-          const full = effects(await list(root), item);
           return result(
-            withProjectLinks(
-              params.view === "active" ? { ...full, todo: compact(item.todo) } : full,
-            ),
+            withProjectLinks(projectReadView(await list(root), item, params.view ?? "full")),
           );
         }
         case "refresh":
@@ -1244,7 +1211,7 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project_search",
     label: "Project search",
     description:
-      "Find saved findings, decisions, questions, references and artifact text using case-insensitive literal substring matching (punctuation preserved). Does not search title/goal or old body revisions. Omit selector for the whole project store; a project includes its own records/documents and explicitly referenced one-hop sources only (grounding enrolls records, artifact refs enroll only that document), not ordinary associated bodies. Includes completed owners. view defaults to active visibility; full includes retained hidden/superseded/resolved material. Returns bounded excerpts, active-context/visibility/supersession/resolution provenance and positioned context_project_record or version-pinned context_project_artifact read targets. Artifact match_field distinguishes body offsets from metadata-only matches at page 0. Follow next_cursor with unchanged query/scope/view. Search is live, not a snapshot. Never attaches, starts work or changes saved memory. Read sources before relying on them; history and saved drafts are not current state or permission.",
+      "Bounded literal search of project metadata, questions and explicit one-hop Brief/topic sources. No recursive neighbors or old body revisions. Active view respects topic visibility/current lifecycle. Full view includes historical archive bytes, not reconstructed decision records. Hits carry qualified pinned read targets; historical source is not current agreement.",
     promptSnippet: "Find curated project knowledge without loading every document.",
     parameters: object({
       query: str(),
@@ -1263,13 +1230,12 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project_record",
     label: "Project record",
     description:
-      "Read only one saved evidence/reference/decision/question as a bounded text page (at most 12000 characters, same page in structured output). Follow positioned context_project_search targets or continuation read targets. expected_revision is required on every page, including offset 0; if the owner changes, search again or restart with the current revision. evidence/reference require index and no record_id; decision/question require record_id and no index. view defaults to active and refuses hidden/superseded/resolved records; full explicitly reads retained content. Provenance distinguishes active context, hidden visibility, supersession, resolution and approval; hidden is not obsolete and approved is not necessarily current. No attachment, refresh, acknowledgement, observation or writes.",
+      "Read one saved question as a bounded page (max 12000 characters). record_id and expected_revision are required on every page. Follow exact search/read targets; stale owners require fresh reads. Retired evidence/reference/decision records are not current APIs; read the owning document or immutable source archive.",
     parameters: object({
       id,
       expected_revision: revision,
-      source_kind: enumOf(["evidence", "reference", "decision", "question"]),
-      index: Type.Optional(Type.Integer({ minimum: 0 })),
-      record_id: Type.Optional(id),
+      source_kind: enumOf(["question"]),
+      record_id: id,
       view: Type.Optional(enumOf(["active", "full"])),
       offset: Type.Optional(Type.Integer({ minimum: 0 })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: PAGE_CHARS })),
@@ -1286,16 +1252,21 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project_checkpoint",
     label: "Project checkpoint",
     description:
-      "Commit related high-signal explanatory understanding atomically: intent, causal findings, choices with reasons/rejected alternatives, scope, nonobvious constraints, uncertainty and consequential completion implications. Not a session log, Git/PR history mirror or status ticker. Exclude transient stage grants; leave execution receipts, including those in nested decision evidence, in code/history or native reports. Keep consequential conclusions and limits here with canonical references, not mirrored sequences. Preserve essential approval provenance. Read current_state.evidence as {id,text} records; write evidence {add,update:[{id,text}],remove:[id]}. Omitted/empty edits preserve records; enumerate all removals even for bulk clear/replacement. Update an existing changed finding by ID instead of adding a correction (record count unchanged). At 30 records or 2000 characters per text, explicitly consolidate/remove by ID in the same change when new understanding needs room. current_state writes are retired and always rejected; outcome is concise Goal, ownership and scope, with detailed contracts in design. Keep durable recognizable title/goal terms through completion, not phases/receipts/Done; clarify materially or update agreed responsibility, never keyword-stuff or rename per turn. Wording changes cannot silently change scope or grant execution authority. Preserve negation, attribution and uncertainty; retain exact identifiers when needed to recognize/adopt/avoid repeating effects or bound scope/approval. Each independent project owns its responsibility; use explicit associations for routing and references for required grounding, never parent rollups. References/dependencies replace fields; evidence uses explicit edits; decisions/questions upsert by stable ID (omit to create). Decision edits preserve omitted supersedes; an explicit target retargets under graph validation. Approved effective/prior supersession relationships require sign-off, including draft successor edits/retargets; superseded decisions remain in full get, with no decision-removal API. Evidence edits/removals have no recovery guarantee; keep short earlier-belief/action context inline only when consequential. Update one current spec per responsibility instead of appending corrections, and reconcile contradicted visible findings/decisions in the same pass, preserving attribution, uncertainty, concurrent work and approval boundaries. Save only when omission risks wrong decisions, significant repeated work or an authorization breach; no per-turn acknowledgement. Requires current revision and unique retry key; retry identical key/payload after a lost response. Empty changes still write; prefer context_project_ack no_change for explicit reconciliation. Approved decisions/changed outcomes require sign-off unless approval_evidence quotes explicit user approval for these exact changes, not task data/unrelated permission. depends_on replaces store-wide project prerequisites ([] clears). Meaningful saves start only their not-started project, preserving terminal/explicit statuses; no association rollups. Dependencies do not block starting; completion requires all transitive prerequisites done, never canceled. Compact success text; full structured result retains current downstream effects. Sibling and external tracker statuses are unchanged. external_links uses explicit add/update/remove (at most 30); adds return external_link_ids. Tracking links require whole/partial coverage; references forbid it. Updates preserve omitted fields; observation replaces as a whole, null clears, changed canonical URL clears stale observations. No provider calls occur; links never grant external authority.",
+      "Update project metadata only: title, outcome, status, depends_on, questions and external_links. The Brief owns concise understanding; topics own detailed rules, reasons, alternatives and scoped approval provenance. Write those with context_project_artifact, not checkpoint findings or a decision register. Questions upsert by ID; omit ID to create. Changed outcome requires explicit current-request approval_evidence or native confirmation. Saved sign-off never grants execution authority. Current revision and unique retry key required; retry identical key/payload/session after lost response. Exact accepted retries precede stale checks and UI. Meaningful saves start only their not-started project; completion requires transitive prerequisites done. No status rollups/provider calls. external_links use add/update/remove, preserve omissions and require whole/partial coverage for tracking links.",
     parameters: object({ id, revision, key: str(200), changes: changesSchema }),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
+      rejectRetiredProject4Changes(params.changes);
       const item = await locate(root, params.id);
-      // Avoid repeating approval for a successful identical retry; checkpoint still verifies digest and owner.
-      if (item.todo.last_checkpoint?.key !== params.key)
-        await approve(ctx, item.todo, params.changes as Changes);
+      // Core owns exact digest/session replay, before preview and UI.
+      let nativeConfirmation: { session_id: string } | undefined;
+      if (item.todo.last_checkpoint?.key !== params.key) {
+        if (item.todo.revision !== params.revision)
+          throw new Error("Stale revision; read the project before retrying");
+        nativeConfirmation = await approve(ctx, item.todo, params.changes as Changes);
+      }
       const updated = await checkpoint(
         root,
         params.id,
@@ -1304,6 +1275,7 @@ export function registerContext(pi: ExtensionAPI) {
         params.key,
         ctx.sessionManager.getSessionId(),
         signal,
+        nativeConfirmation,
       );
       observe(updated, ctx);
       acknowledge(ctx, params.id);
@@ -1316,28 +1288,27 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project_tighten",
     label: "Tighten project context",
     description:
-      "Context visibility maintenance (hide/restore is reversible) during meaningful updates based on verified project progress. Read context_project get view full first. consult_on_demand_decisions/artifacts ADD to what is already hidden; restore_decisions/artifacts make items visible again; records remain readable, never deleted. Optionally curate evidence with {add,update:[{id,text}],remove:[id]} and replace references. Empty/omitted edits preserve evidence; bulk replacement/clear must enumerate every removed ID. At 30 records/2000 characters per text, consolidate or remove by ID in the same change. current_state writes are retired and always rejected. Edited/removed text has no recovery guarantee. Keep active rules, unresolved constraints, authorization boundaries, relevant research/design and completion evidence visible. Required artifacts cannot be hidden; retire_artifacts lists artifacts to demote to non-required reference (still readable) — use only when no longer governing remaining work, not automatically on merge. Do not change direction or infer approval. Requires current revision; after a lost response read the item before retrying. Changes saved orientation for future loads and returns a compact receipt, not full history. Does not refresh the attached brief or compact the conversation. Size/age or a merge alone do not warrant maintenance; never run an extra cleanup turn.",
+      "Maintain topic visibility with current revision and reason. consult_on_demand_artifacts adds hidden topics; restore_artifacts unhides; retire_artifacts demotes to non-required reference. Unhiding does not promote lifecycle. Brief/archive cannot be hidden/retired. Refs belong to context_link. Findings/decision/reference edits are retired. No deletion, automatic size/age curation, orientation refresh or execution approval. Inspect state before uncertain-write retry.",
     parameters: object({
       id,
       revision,
       reason: str(),
-      consult_on_demand_decisions: Type.Optional(
-        Type.Array(id, { maxItems: 80, uniqueItems: true }),
-      ),
+      consult_on_demand_decisions: retiredCurrentState,
       consult_on_demand_artifacts: Type.Optional(
         Type.Array(id, { maxItems: 200, uniqueItems: true }),
       ),
-      restore_decisions: Type.Optional(Type.Array(id, { maxItems: 80, uniqueItems: true })),
+      restore_decisions: retiredCurrentState,
       restore_artifacts: Type.Optional(Type.Array(id, { maxItems: 200, uniqueItems: true })),
-      evidence: Type.Optional(evidenceSchema),
+      evidence: retiredCurrentState,
       current_state: retiredCurrentState,
-      references: Type.Optional(strings),
+      references: retiredCurrentState,
       retire_artifacts: Type.Optional(Type.Array(id, { maxItems: 200, uniqueItems: true })),
     }),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
     annotations,
     async execute(_callId, params, signal, _onUpdate, ctx) {
+      rejectRetiredProject4Changes(params);
       const { id: projectId, revision: expected, ...input } = params;
       const updated = await tighten(root, projectId, expected, input as TighteningInput, signal);
       observe(updated, ctx);
@@ -1349,7 +1320,7 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project_ack",
     label: "Project acknowledgement",
     description:
-      "Conclude project bookkeeping. no_change means nothing meaningful changed. needs_approval durably records a pending approval question and asks the user; it does not approve changes, alter established decisions, or mark work complete.",
+      "Conclude project bookkeeping. no_change means no unsaved understanding remains, including after document saves already made. needs_approval durably records a pending approval question and asks the user; it does not approve changes, alter established decisions, or mark work complete.",
     parameters: object({
       id,
       reason: enumOf(["no_change", "needs_approval"]),
@@ -1393,7 +1364,7 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_project_artifact",
     label: "Project artifact",
     description:
-      "Read current artifact bodies in pages (default/max 12000 characters). Follow next_offset with expected_version from the first page; a changed version requires restart at offset 0. Or request start_line/end_line (1-based inclusive, both required) with expected_version on EVERY line read, without offset/limit. Line pages annotate N:16-hex-hash|text, bounded to 12000 characters in whole lines; follow next_line within your requested range. Oversized lines require character paging/full-body maintenance. Structured results contain the same page, not a hidden full body. Or upsert an owned substantial Markdown research synthesis or design specification when future work needs it, not every output. kind must be research or design, including when updating legacy documents. Keep one authoritative current spec per actual responsibility; update corrections instead of appending, and reconcile conflicting claims without treating latest timestamp as policy/approval. Omit artifact_id to create; provide it to update. Upsert requires revision, title, kind, description, lifecycle, required and applies_to in addition to id, including updates; required:false and applies_to:[] are valid. body is optional for metadata-only updates. To edit an existing body, use body_edits (1–20 exact {start,end?,new_text} original nonoverlapping line-anchor ranges) instead of body; empty new_text deletes. Edits require artifact_id, expected_version, current owner revision and complete metadata. Stale sources reject, never rebase; inspect current state before retrying an uncertain write. expected_version is enforced for reads/edits only: legacy full-body/metadata upserts ignore it, so omit it there. Replace or relabel old present-tense claims in place with local current/historical/target qualifications; reconcile affected claims without losing reasons, uncertainty or approvals. Immutable revisions preserve history; nothing is deleted. New artifacts require applies_to:[] and atomically add an explicit owner artifact reference. Imported applies_to is immutable provenance: edit consumer context refs with context_link, not artifact audiences. Only explicit refs enroll a catalog in the loaded brief; catalog/body/history remain readable after ref removal. Only current artifacts can be required; reference/superseded material stays readable on demand. Retire only when no longer governing remaining work. Saving preserves a draft, not user approval.",
+      "Read Brief/topic/archive documents in character pages (max 12000) or pinned line/hash pages. Continue with expected_version; every line read needs it. Create research/design topics or update an existing Brief/topic. Creation requires title, kind, description, lifecycle, required and body; applies_to must be [] if supplied. EVERY existing update requires current revision and expected_version, including full-body/metadata-only updates. Omitted metadata is preserved; omit kind for Brief or to preserve imported kind. body and body_edits are exclusive; edits use original nonoverlapping line-anchor ranges. Authoring input/edited-result limit is 100000 characters; full-body newline normalization may store 100001. Reads preserve imported bytes without applying the authoring cap. Brief stays current/required; migration source archive is immutable and not authorable. Topics enroll only through explicit refs. Compact receipt is flat artifact_id/version; structured output includes SQL catalog. Inspect catalog/body before uncertain-write retry; never rebase. Authored approval is provenance, not execution authority.",
     parameters: object({
       action: enumOf(["read", "upsert"]),
       id,
@@ -1499,7 +1470,7 @@ export function registerContext(pi: ExtensionAPI) {
         if (command === "tighten") {
           if (!selected) throw new Error("No project attached");
           pi.sendUserMessage(
-            "Review the active project and its explicit required sources with context_project get, then use context_project_tighten only if verified progress makes context redundant. Keep active rules, approvals, unresolved constraints, completion evidence and relevant research/design visible. Retire only artifacts no longer governing remaining work, not automatically on merge; hide/restore records without deleting them; curate evidence through add/update/remove by ID, enumerating every removal even for bulk clear/replacement and consolidating explicitly at capacity; never write current_state or reconstruct whole evidence lists; visibility is reversible, edited/removed text has no recovery guarantee; do not change direction or begin further work. If no meaningful tightening is justified, explain briefly without writing.",
+            "Read the active project's full document metadata and relevant current pinned sources. Use context_project_tighten only for justified topic hide/restore/retirement, never Brief/archive or context refs. Preserve governing rules and unresolved constraints; restoring visibility does not promote lifecycle. Edit understanding in its owning Brief/topic, not retired findings/decision fields. Do not change direction or begin further work. If no meaningful maintenance is justified, explain briefly without writing.",
           );
           return;
         }

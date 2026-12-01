@@ -15,7 +15,7 @@ description: Synthesize a concise, read-only status card for the currently attac
 ### This session
 - Work supported by this conversation and session evidence.
 ### Preserved understanding
-- Saved facts, decisions (with draft/approval state explicit), and uncertainty.
+- Brief understanding and uncertainty, with scoped agreement provenance from owning topics when consulted; historical archive is not current agreement.
 ### Artifacts to know
 - Document title/purpose plus `context_project_artifact` read target or stable reference.
 ### Remaining

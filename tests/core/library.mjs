@@ -20,15 +20,15 @@ const {
 const { contextOperation: context, validateContextInput } =
   await import("../../src/core/discovery/discovery.ts");
 const { withRead } = await import("../../src/core/shared/database.ts");
-const { create, locate, mutate, list } = await import("../../src/core/projects/storage.ts");
+const { create, locate, mutate, list, checkpoint } =
+  await import("../../src/core/projects/storage.ts");
 const { saveArtifact } = await import("../../src/core/projects/artifacts.ts");
 const { writeLink, writeReference, preflightOperation, listLinks } =
   await import("../../src/core/links/links.ts");
 const { readRecordPage } = await import("../../src/core/projects/records.ts");
 const { readArtifactPage } = await import("../../src/core/projects/artifacts.ts");
 const { searchKnowledge } = await import("../../src/core/projects/project-search.ts");
-const { compact } = await import("../../src/core/projects/session.ts");
-const { effects } = await import("../../src/core/projects/dependencies.ts");
+const { compact, projectReadView } = await import("../../src/core/projects/session.ts");
 const root = join(scratch, "store");
 const authority = {
   session_id: "synthetic-library-session",
@@ -85,6 +85,8 @@ try {
   const frozen = project3Fixture(join(root, "context.sqlite"));
   frozen.db.close();
   await applyExternalLinksMigration(root, join(scratch, "library-preimage.sqlite"));
+  const { applyProjectMemory } = await import("../../src/core/shared/project-memory-migration.ts");
+  await applyProjectMemory(root, join(scratch, "library-memory-preimage.sqlite"));
   assert.equal(
     withRead(
       root,
@@ -493,7 +495,7 @@ try {
     applies_to: [],
     body: "Committed source body",
   });
-  const artifact = artifactItem.todo.artifacts[0];
+  const artifact = artifactItem.documents.find((row) => row.id === artifactItem.artifact_id);
   unchanged(
     () =>
       write({
@@ -513,15 +515,101 @@ try {
     origin: {
       project_id: project.todo.id,
       artifact_id: artifact.id,
-      artifact_version: artifact.path,
+      artifact_version: artifact.current_version,
     },
   });
   assert.equal(
     listLinks(root, { endpoint: { kind: "knowledge", id: origin.id } }).items[0].relation,
     "originated-in",
   );
-  assert.equal(document(origin.id).provenance.origin.artifact_version, artifact.path);
+  assert.equal(document(origin.id).provenance.origin.artifact_version, artifact.current_version);
   assert.equal((await locate(root, project.todo.id)).todo.revision, artifactItem.todo.revision);
+  // Historical origin membership is composite and independent of the current pointer/token prefix.
+  const newerSource = await saveArtifact(root, project.todo.id, artifactItem.todo.revision, {
+    id: artifact.id,
+    expected_version: artifact.current_version,
+    body: "New source revision",
+  });
+  const oldOrigin = write({
+    action: "create",
+    fields: fields("Historical committed origin"),
+    origin: {
+      project_id: project.todo.id,
+      artifact_id: artifact.id,
+      artifact_version: artifact.current_version,
+    },
+  });
+  assert.equal(document(oldOrigin.id).provenance.origin.artifact_version, artifact.current_version);
+  const aliasId = randomUUID();
+  const opaqueHistoricalVersion = `artifacts/${artifact.id}-imported-history.md`;
+  await mutate(root, project.todo.id, newerSource.todo.revision, (todo, _item, context) => {
+    context.insertDocument({
+      ...artifact,
+      id: aliasId,
+      ordinal: context.nextOrdinal(),
+      title: "Imported opaque alias",
+      kind: "historical-import-kind",
+    });
+    context.writeArtifact(
+      aliasId,
+      artifact.current_version,
+      Buffer.from("Exact imported alias bytes\n"),
+    );
+    context.writeArtifact(
+      artifact.id,
+      opaqueHistoricalVersion,
+      Buffer.from("Committed opaque historical body\n"),
+    );
+    return todo;
+  });
+  const opaqueOrigin = write({
+    action: "create",
+    fields: fields("Opaque historical origin"),
+    origin: {
+      project_id: project.todo.id,
+      artifact_id: artifact.id,
+      artifact_version: opaqueHistoricalVersion,
+    },
+  });
+  assert.equal(
+    document(opaqueOrigin.id).provenance.origin.artifact_version,
+    opaqueHistoricalVersion,
+  );
+  const aliasInput = {
+    action: "create",
+    fields: fields("Alias origin"),
+    origin: {
+      project_id: project.todo.id,
+      artifact_id: aliasId,
+      artifact_version: artifact.current_version,
+    },
+    key: "alias-origin",
+  };
+  unchanged(() => kb(root, aliasInput, { session_id: authority.session_id }), /approval/);
+  const aliasOrigin = kb(root, aliasInput, authority);
+  assert.deepEqual(document(aliasOrigin.id).provenance.origin, aliasInput.origin);
+  for (const invalidOrigin of [
+    {
+      project_id: maintenanceProject.todo.id,
+      artifact_id: aliasId,
+      artifact_version: artifact.current_version,
+    },
+    {
+      project_id: project.todo.id,
+      artifact_id: randomUUID(),
+      artifact_version: artifact.current_version,
+    },
+    {
+      project_id: project.todo.id,
+      artifact_id: aliasId,
+      artifact_version: `artifacts/${aliasId}-999.md`,
+    },
+  ])
+    unchanged(
+      () =>
+        write({ action: "create", fields: fields("Wrong source tuple"), origin: invalidOrigin }),
+      /actual committed/,
+    );
 
   // Historical core remains immutable; current page token includes bounded dynamic neighbor summaries.
   const historicalBefore = allContent({ id: first.id, revision: 4 });
@@ -657,28 +745,30 @@ try {
   const grounded = await create(root, "project", "Grounded", "Grounded goal");
   const associated = await create(root, "project", "Ordinary neighbor", "No body scope");
   const artifactOnly = await create(root, "project", "Artifact-only", "Do not search this goal");
-  async function evidence(item, value) {
-    return mutate(root, item.todo.id, item.todo.revision, (todo) => {
-      todo.current_state.evidence.push({ id: randomUUID(), text: value });
-      return todo;
-    });
+  async function question(item, value) {
+    return checkpoint(
+      root,
+      item.todo.id,
+      item.todo.revision,
+      { questions: [{ text: value }] },
+      randomUUID(),
+      authority.session_id,
+    );
   }
-  const groundedWithRecord = await mutate(
+  const groundedWithRecord = await checkpoint(
     root,
     grounded.todo.id,
     grounded.todo.revision,
-    (todo) => {
-      todo.current_state.evidence.push(
-        ...Array.from({ length: 25 }, (_, n) => ({
-          id: randomUUID(),
-          text: `Prefix ${"x".repeat(1000)} SCOPE.NEEDLE grounded record ${n}`,
-        })),
-      );
-      return todo;
+    {
+      questions: Array.from({ length: 25 }, (_, n) => ({
+        text: `Prefix ${"x".repeat(1000)} SCOPE.NEEDLE grounded record ${n}`,
+      })),
     },
+    "grounded-questions",
+    authority.session_id,
   );
-  await evidence(associated, "SCOPE.NEEDLE ordinary neighbor body");
-  const artifactOnlyWithRecord = await evidence(
+  await question(associated, "SCOPE.NEEDLE ordinary neighbor body");
+  const artifactOnlyWithRecord = await question(
     artifactOnly,
     "SCOPE.NEEDLE excluded artifact-only records",
   );
@@ -725,7 +815,7 @@ try {
     {
       kind: "artifact",
       source_owner_id: artifactOnly.todo.id,
-      artifact_id: artifactSource.todo.artifacts[0].id,
+      artifact_id: artifactSource.artifact_id,
       follow: "current",
       requirement: "source",
       reason: "Individual artifact",
@@ -831,7 +921,7 @@ try {
   );
   const artifactHit = scoped.results.find((r) => r.id === artifactOnly.todo.id);
   assert.equal(artifactHit.read.tool, "context_project_artifact");
-  assert.equal(artifactHit.read.artifact_id, artifactSource.todo.artifacts[0].id);
+  assert.equal(artifactHit.read.artifact_id, artifactSource.artifact_id);
   assert(
     (
       await readArtifactPage(
@@ -935,7 +1025,7 @@ try {
       selector: consumer.todo.id,
       view: "full",
     }),
-    effects(await list(root), freshConsumer),
+    projectReadView(await list(root), freshConsumer, "full"),
   );
   assert.deepEqual(
     (await context(root, { action: "read", kind: "project", selector: consumer.todo.id })).todo,

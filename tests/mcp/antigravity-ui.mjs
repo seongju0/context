@@ -247,7 +247,7 @@ try {
         id: created.todo.id,
         revision: 2,
         key: "ui-cp-1",
-        changes: { status: "in_progress", evidence: { add: ["Started UI work"] } },
+        changes: { status: "in_progress", questions: [{ text: "Remaining UI work?" }] },
         _session_id: convId,
       },
     });
@@ -265,7 +265,7 @@ try {
       store,
       sourceProject.todo.id,
       1,
-      { evidence: { add: ["Upstream required source updated externally"] } },
+      { questions: [{ text: "Upstream source uncertainty updated externally?" }] },
       "ui-src-ext-1",
       "other-session",
     );
@@ -317,7 +317,7 @@ try {
       store,
       created.todo.id,
       3,
-      { evidence: { add: ["External edit from another agent"] } },
+      { questions: [{ text: "External edit from another agent?" }] },
       "ui-ext-1",
       "other-session",
     );

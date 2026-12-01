@@ -7,7 +7,13 @@ import { randomUUID } from "node:crypto";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { applyChanges, needsApproval, type Changes, type Todo } from "../core/projects/state.ts";
+import {
+  applyChanges,
+  needsApproval,
+  rejectRetiredProject4Changes,
+  type Changes,
+  type Todo,
+} from "../core/projects/state.ts";
 import {
   checkpoint,
   configuredRoot,
@@ -21,7 +27,7 @@ import { searchKnowledge } from "../core/projects/project-search.ts";
 import { readRecordPage } from "../core/projects/records.ts";
 import { tighten, type TighteningInput } from "../core/projects/tightening.ts";
 import {
-  compact,
+  projectReadView,
   resumeBundle,
   summary,
   type OrientationBundle,
@@ -32,7 +38,7 @@ import {
   renderRecapMarkdown,
 } from "../core/projects/brief.ts";
 import { guidanceFor, type GuidanceHost } from "../core/shared/guidance.ts";
-import { effects, dependencyView } from "../core/projects/dependencies.ts";
+import { dependencyView } from "../core/projects/dependencies.ts";
 import { validateContextInput, contextOperation } from "../core/discovery/discovery.ts";
 import { validateKnowledgeInput, knowledgeOperation } from "../core/knowledge/library.ts";
 import {
@@ -158,7 +164,7 @@ const toolDefinitions = [
   {
     name: "context_project",
     description:
-      "Task-owned durable memory for fresh/parallel sessions, not an execution diary. status reports the attached project metadata or null without changing it. list/search/get never attach or start work. create requires explicit user intent, title and outcome. resume attaches a project and returns its orientation brief; refresh reloads the brief; leave detaches after checkpoint or acknowledgement.",
+      "Task-owned durable memory for fresh/parallel sessions, not an execution diary. status reports the attached project metadata or null without changing it. list/search/get never attach or start work. get defaults to full metadata, including retained topics and resolved questions; active excludes inactive material. The unified context read instead defaults to active. Neither get view includes document bodies. create requires explicit user intent, title and outcome. resume attaches a project and returns its orientation brief; refresh reloads the brief; leave detaches after checkpoint or acknowledgement.",
     inputSchema: withInternalSessionField(toolSchemas.context_project),
   },
   {
@@ -169,37 +175,37 @@ const toolDefinitions = [
   {
     name: "context_project_search",
     description:
-      "Find saved findings, decisions, questions, references and artifact text using case-insensitive literal substring matching (punctuation preserved). Omit selector for the whole project store. view defaults to active; full includes retained hidden/superseded/resolved material. Returns bounded excerpts and positioned context_project_record or version-pinned context_project_artifact read targets.",
+      "Bounded literal search of project metadata, questions and explicit one-hop Brief/topic sources. No recursive neighbors or old body revisions. Active view respects topic visibility/current lifecycle. Full view includes historical archive bytes, not reconstructed decision records. Hits carry qualified pinned read targets; historical source is not current agreement. Omit selector for the whole project store. Search is case-insensitive literal substring matching with punctuation preserved; view defaults to active.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_search),
   },
   {
     name: "context_project_record",
     description:
-      "Read one saved evidence/reference/decision/question as a bounded text page (at most 12000 characters). expected_revision is required on every page, including offset 0. evidence/reference require index; decision/question require record_id.",
+      "Read one saved question as a bounded page (max 12000 characters). record_id and expected_revision are required on every page. Follow exact search/read targets; stale owners require fresh reads. Retired evidence/reference/decision records are not current APIs; read the owning document or immutable source archive.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_record),
   },
   {
     name: "context_project_checkpoint",
     description:
-      "Commit related high-signal explanatory understanding atomically: intent, causal findings, choices with reasons/rejected alternatives, scope, nonobvious constraints, uncertainty and consequential completion implications. Read current_state.evidence as {id,text}; write evidence {add,update:[{id,text}],remove:[id]}. current_state writes are retired and rejected. external_links uses explicit add/update/remove (at most 30), returning external_link_ids for adds. Tracking requires whole/partial coverage; references forbid it. Omitted fields preserve; observation is whole-object replacement, null clears; changed canonical URL clears old observations unless replaced. Metadata and observations never dispatch external tools or change local status from external labels; links grant no external authority. Requires current revision and unique retry key. Approved decisions or changed outcomes require approval_evidence quoting explicit current-conversation user approval.",
+      "Update project metadata only: title, outcome, status, depends_on, questions and external_links. The Brief owns concise understanding; topics own detailed rules, reasons, alternatives and scoped approval provenance. Write those with context_project_artifact, not checkpoint findings or a decision register. Questions upsert by ID; omit ID to create. Changed outcome requires explicit current-request approval_evidence quoting explicit current-conversation user approval. Saved sign-off never grants execution authority. Current revision and unique retry key required; retry identical key/payload/session after lost response. Exact accepted retries precede stale checks. Meaningful saves start only their not-started project; completion requires transitive prerequisites done. No status rollups/provider calls. external_links use add/update/remove, preserve omissions and require whole/partial coverage for tracking links. Retired findings/evidence/decisions/references/current_state fields are rejected before replay. external_links mutations allow at most 30 links and return external_link_ids for adds. Reference links forbid tracking coverage. Observation is whole-object replacement; null clears. A changed canonical URL clears old observations unless replaced. Metadata and observations never dispatch external tools or change local status from external labels; links grant no external authority.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_checkpoint),
   },
   {
     name: "context_project_tighten",
     description:
-      "Reversible visibility maintenance (hide/restore decisions or artifacts, curate evidence by ID, retire non-governing artifacts) based on verified project progress. Requires current revision and reason.",
+      "Maintain topic visibility with current revision and reason. consult_on_demand_artifacts adds hidden topics; restore_artifacts unhides; retire_artifacts demotes to non-required reference. Unhiding does not promote lifecycle. Brief/archive cannot be hidden/retired. Refs belong to context_link. Findings/decision/reference edits are retired. No deletion, automatic size/age curation, orientation refresh or execution approval. Inspect state before uncertain-write retry.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_tighten),
   },
   {
     name: "context_project_ack",
     description:
-      "Conclude project bookkeeping for the attached project. no_change means nothing meaningful changed. needs_approval durably records a pending approval question without granting authority.",
+      "Conclude project bookkeeping for the attached project. no_change means no unsaved understanding remains, including after document saves already made. needs_approval durably records a pending approval question without granting authority.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_ack),
   },
   {
     name: "context_project_artifact",
     description:
-      "Read current artifact bodies in character pages (offset/limit up to 12000 chars) or pinned line pages (start_line/end_line with expected_version on every request, returning N:16-hex-hash|text). Or upsert substantial research/design Markdown artifacts with complete catalog metadata (revision, title, kind, description, lifecycle, required, applies_to) and optional body or anchored body_edits.",
+      "Read Brief/topic/archive documents in character pages (max 12000) or pinned line/hash pages. Continue with expected_version; every line read needs it. Create research/design topics or update an existing Brief/topic. Creation requires title, kind, description, lifecycle, required and body; applies_to must be [] if supplied. EVERY existing update requires current revision and expected_version, including full-body/metadata-only updates. Omitted metadata is preserved; omit kind for Brief or to preserve imported kind. body and body_edits are exclusive; edits use original nonoverlapping line-anchor ranges. Authoring input/edited-result limit is 100000 characters; full-body newline normalization may store 100001. Reads preserve imported bytes without applying the authoring cap. Brief stays current/required; migration source archive is immutable and not authorable. Topics enroll only through explicit refs. Compact receipt is flat artifact_id/version; structured output includes SQL catalog. Inspect catalog/body before uncertain-write retry; never rebase. Authored approval is provenance, not execution authority.",
     inputSchema: withInternalSessionField(toolSchemas.context_project_artifact),
   },
 ];
@@ -445,11 +451,8 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
               if (!params.selector) throw new Error("selector required");
               const item = await locate(root, params.selector);
               observe(state, item);
-              const full = effects(await list(root), item);
               return jsonResult(
-                withProjectLinks(
-                  params.view === "active" ? { ...full, todo: compact(item.todo) } : full,
-                ),
+                withProjectLinks(projectReadView(await list(root), item, params.view ?? "full")),
               );
             }
             case "refresh":
@@ -501,12 +504,15 @@ export function createContextMcpServer(options?: { root?: string; host?: Guidanc
         }
 
         case "context_project_checkpoint": {
+          rejectRetiredProject4Changes(params.changes);
           const item = await locate(root, params.id);
           if (item.todo.last_checkpoint?.key !== params.key) {
+            if (item.todo.revision !== params.revision)
+              throw new Error("Stale revision; read the project before retrying");
             applyChanges(item.todo, params.changes as Changes);
             if (needsApproval(item.todo, params.changes as Changes)) {
               throw new Error(
-                "Changed outcome or approved decisions require explicit approval_evidence quoting current-conversation user approval. Preserve a draft or ask the user first.",
+                "Changed outcome requires explicit approval_evidence quoting current-conversation user approval.",
               );
             }
           }

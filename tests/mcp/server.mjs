@@ -25,6 +25,8 @@ const { applyExternalLinksMigration } = await import("../../src/core/shared/migr
 const frozen = project3Fixture(join(store, "context.sqlite"));
 frozen.db.close();
 await applyExternalLinksMigration(store, join(scratch, "mcp-preimage.sqlite"));
+const { applyProjectMemory } = await import("../../src/core/shared/project-memory-migration.ts");
+await applyProjectMemory(store, join(scratch, "mcp-memory-preimage.sqlite"));
 const transport = new StdioClientTransport({
   command: process.execPath,
   args: [join(repoRoot, "src/mcp/server.ts")],
@@ -51,6 +53,67 @@ try {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).sort();
   assert.deepEqual(names, [...mcpToolNames].sort());
+  // ListTools is the model-visible contract, not just a schema inventory.
+  const descriptions = new Map(tools.map((tool) => [tool.name, tool.description]));
+  const contracts = [
+    [
+      "context_project_search",
+      [
+        /metadata, questions/,
+        /one-hop Brief\/topic/,
+        /Full view includes historical archive bytes/,
+      ],
+      /Find saved findings, decisions/,
+    ],
+    [
+      "context_project_record",
+      [
+        /Read one saved question/,
+        /record_id and expected_revision are required on every page/,
+        /Retired evidence\/reference\/decision records/,
+      ],
+      /evidence\/reference require index/,
+    ],
+    [
+      "context_project_checkpoint",
+      [
+        /metadata only: title, outcome, status, depends_on, questions and external_links/,
+        /context_project_artifact/,
+        /Changed outcome requires explicit current-request approval_evidence/,
+        /Retired.*rejected before replay/,
+        /changed canonical URL clears old observations/,
+        /links grant no external authority/,
+      ],
+      /write evidence \{add|Approved decisions.*require approval_evidence|native confirmation/,
+    ],
+    [
+      "context_project_tighten",
+      [
+        /topic visibility/,
+        /Brief\/archive cannot be hidden\/retired/,
+        /Findings\/decision\/reference edits are retired/,
+      ],
+      /hide\/restore decisions|curate evidence by ID/,
+    ],
+    [
+      "context_project_artifact",
+      [
+        /Read Brief\/topic\/archive/,
+        /Creation requires title, kind, description, lifecycle, required and body/,
+        /EVERY existing update requires current revision and expected_version/,
+        /including full-body\/metadata-only updates/,
+        /Omitted metadata is preserved/,
+        /omit kind for Brief or to preserve imported kind/,
+        /source archive is immutable/,
+        /Authored approval is provenance, not execution authority/,
+      ],
+      /complete catalog metadata/,
+    ],
+  ];
+  for (const [name, required, retired] of contracts) {
+    for (const pattern of required) assert.match(descriptions.get(name), pattern, name);
+    assert.doesNotMatch(descriptions.get(name), retired, name);
+  }
 
   // Unknown tool with malformed _session_id returns Unknown tool error (not TypeError)
   const unknownTool = await call("nonexistent_tool", { _session_id: 42 });
@@ -115,13 +178,13 @@ try {
 
   const attached = await call("context", { action: "attach", selector: projectId });
   assert.equal(attached.structuredContent.selected, projectId);
-  assert.equal(attached.structuredContent.brief.context_model, 2);
+  assert.equal(attached.structuredContent.brief.context_model, 3);
   assert.doesNotMatch(attached.structuredContent.guidance, /codemode|pi-history/);
   assert.match(
     attached.structuredContent.guidance,
-    /identify the old rule and affected representations/,
+    /locate the old claim and known companion qualifications/,
   );
-  assert.match(attached.structuredContent.guidance, /Before handoff, inspect the changed excerpts/);
+  assert.match(attached.structuredContent.guidance, /Read back affected excerpts before handoff/);
 
   // 4. Detach blocked until checkpoint or ack; malformed ack & malformed _session_id must NOT unlock detach
   const blockedDetach = await call("context", { action: "detach" });
@@ -169,11 +232,12 @@ try {
     id: projectId,
     revision: 1,
     key: "cp-1",
-    changes: { evidence: { add: ["Stdio MCP server verified with real SDK client"] } },
+    changes: { questions: [{ text: "Stdio MCP server verified with real SDK client?" }] },
   });
   assert.equal(cp.isError, undefined);
   assert.equal(cp.structuredContent.todo.revision, 2);
-  assert.equal(cp.structuredContent.evidence_ids.length, 1);
+  assert.equal(cp.structuredContent.todo.open_questions.length, 1);
+  assert.equal(cp.structuredContent.evidence_ids, undefined);
 
   // 6. Malformed artifact action must reject without mutating revision or catalog
   const badArt = await call("context_project_artifact", {
@@ -195,7 +259,10 @@ try {
     view: "active",
   });
   assert.equal(unchangedAfterBadArt.structuredContent.todo.revision, 2);
-  assert.equal(unchangedAfterBadArt.structuredContent.todo.artifacts.length, 0);
+  assert.equal(
+    unchangedAfterBadArt.structuredContent.documents.filter((d) => d.role === "topic").length,
+    0,
+  );
 
   // 7. Artifact upsert + pinned line read + real anchored body_edits edit
   const art = await call("context_project_artifact", {
@@ -211,8 +278,14 @@ try {
     body: "Line one\nLine two\n",
   });
   assert.equal(art.isError, undefined);
-  const artifactId = art.structuredContent.todo.artifacts[0].id;
-  const version = art.structuredContent.todo.artifacts[0].path;
+  const artifactId = art.structuredContent.artifact_id;
+  const version = art.structuredContent.documents.find((d) => d.id === artifactId).current_version;
+  assert.deepEqual(JSON.parse(art.content[0].text), {
+    saved: true,
+    revision: 3,
+    artifact_id: artifactId,
+    version,
+  });
 
   const lines = await call("context_project_artifact", {
     action: "read",
@@ -243,7 +316,9 @@ try {
     body_edits: [{ start: line2Anchor, new_text: "Line two updated" }],
   });
   assert.equal(editedArt.isError, undefined);
-  const editedVersion = editedArt.structuredContent.todo.artifacts[0].path;
+  const editedVersion = editedArt.structuredContent.documents.find(
+    (d) => d.id === artifactId,
+  ).current_version;
   const readEdited = await call("context_project_artifact", {
     action: "read",
     id: projectId,
@@ -264,8 +339,8 @@ try {
   const recPage = await call("context_project_record", {
     id: projectId,
     expected_revision: 4,
-    source_kind: "evidence",
-    index: 0,
+    source_kind: "question",
+    record_id: cp.structuredContent.todo.open_questions[0].id,
   });
   assert.equal(recPage.isError, undefined);
   assert.match(recPage.structuredContent.body, /Stdio MCP server verified/);
@@ -283,9 +358,29 @@ try {
     selector: projectId,
     view: "full",
   });
-  const retiredArt = afterTighten.structuredContent.todo.artifacts.find((a) => a.id === artifactId);
+  const retiredArt = afterTighten.structuredContent.documents.find(
+    (a) => a.artifact_id === artifactId,
+  );
   assert.equal(retiredArt.lifecycle, "reference");
   assert.equal(retiredArt.required, false);
+  // Project get defaults full, unlike the unified context read default (active).
+  const defaultGet = await call("context_project", { action: "get", selector: projectId });
+  assert.equal(defaultGet.isError, undefined);
+  assert.deepEqual(defaultGet.structuredContent, afterTighten.structuredContent);
+  const activeGet = await call("context_project", {
+    action: "get",
+    selector: projectId,
+    view: "active",
+  });
+  const defaultRead = await call("context", {
+    action: "read",
+    kind: "project",
+    selector: projectId,
+  });
+  for (const response of [activeGet, defaultRead]) {
+    assert.equal(response.isError, undefined);
+    assert.ok(!response.structuredContent.documents.some((doc) => doc.artifact_id === artifactId));
+  }
 
   const ackOk = await call("context_project_ack", {
     id: projectId,
@@ -347,6 +442,16 @@ try {
   const recap1 = await call("context_project_recap");
   assert.equal(recap1.structuredContent.attached, true);
   assert.equal(recap1.structuredContent.selected, projectId);
+  assert.match(
+    recap1.structuredContent.grounding_note,
+    /selected and direct-grounding Brief bodies are included/,
+  );
+  assert.match(recap1.structuredContent.grounding_note, /topic\/archive bodies were not read/);
+  assert.doesNotMatch(
+    recap1.structuredContent.grounding_note,
+    /metadata only; bodies were not read/,
+  );
+  assert.ok(recap1.content[0].text.includes(recap1.structuredContent.brief.body));
 
   // 9. Detach succeeds after checkpoint/ack
   const detached = await call("context", { action: "detach" });
@@ -460,47 +565,33 @@ try {
     outcome: "Keep late findings and source navigation available to text consumers",
   });
   const largeId = largeCreated.structuredContent.todo.id;
-  const priorDecision = await largeCall("context_project_checkpoint", {
-    id: largeId,
-    revision: largeCreated.structuredContent.todo.revision,
-    key: "prior-orientation-decision",
-    changes: {
-      decisions: [
-        {
-          summary: "Earlier draft",
-          rationale: "Historical alternative",
-          approval: "draft",
-          evidence: [],
-        },
-      ],
-    },
-  });
-  assert.equal(priorDecision.isError, undefined);
-  const supersededId = priorDecision.structuredContent.todo.decisions[0].id;
   const lateFinding = "LATE_ORIENTATION_FINDING";
+  const largeBody =
+    "Approved direction, not execution permission\nRetain the causal explanation\nApproval scope remains narrow\nDraft alternative remains uncertain\nNot yet verified\nDo not infer approval\n" +
+    Array.from({ length: 26 }, (_, i) => `Synthetic understanding ${i}: ${"x".repeat(1850)}`).join(
+      "\n",
+    ) +
+    "\n" +
+    lateFinding +
+    "\n";
+  const largeBrief = largeCreated.structuredContent.documents.find((d) => d.role === "brief");
+  const briefSaved = await largeCall("context_project_artifact", {
+    action: "upsert",
+    id: largeId,
+    revision: 1,
+    artifact_id: largeBrief.id,
+    expected_version: largeBrief.current_version,
+    body: largeBody,
+  });
+  assert.equal(briefSaved.isError, undefined);
+  assert.ok(briefSaved.content[0].text.length < 45000);
+  assert.doesNotMatch(briefSaved.content[0].text, /LATE_ORIENTATION_FINDING/);
   const largeCheckpoint = await largeCall("context_project_checkpoint", {
     id: largeId,
-    revision: priorDecision.structuredContent.todo.revision,
-    key: "large-orientation-evidence",
+    revision: briefSaved.structuredContent.todo.revision,
+    key: "large-orientation-metadata",
     changes: {
-      approval_evidence: "Synthetic current request approves this scoped saved direction",
-      decisions: [
-        {
-          summary: "Approved direction, not execution permission",
-          rationale: "Retain the causal explanation",
-          approval: "approved",
-          evidence: ["Approval scope remains narrow"],
-          supersedes: supersededId,
-        },
-        {
-          summary: "Draft alternative remains uncertain",
-          rationale: "Not yet verified",
-          approval: "draft",
-          evidence: ["Do not infer approval"],
-        },
-      ],
       questions: [{ text: "Which remaining uncertainty needs evidence?" }],
-      references: ["https://example.test/orientation-reference"],
       external_links: {
         add: [
           {
@@ -512,21 +603,9 @@ try {
           },
         ],
       },
-      evidence: {
-        add: Array.from(
-          { length: 26 },
-          (_, i) => `Synthetic finding ${i}: ${"x".repeat(1850)}${i === 25 ? lateFinding : ""}`,
-        ),
-      },
     },
   });
   assert.equal(largeCheckpoint.isError, undefined);
-  assert.ok(largeCheckpoint.content[0].text.length < 45000);
-  assert.doesNotMatch(largeCheckpoint.content[0].text, /LATE_ORIENTATION_FINDING/);
-  assert.match(
-    largeCheckpoint.structuredContent.todo.current_state.evidence.at(-1).text,
-    /LATE_ORIENTATION_FINDING/,
-  );
   const requiredBody = "REQUIRED_ORIENTATION_BODY\nRead from the text-delivered target.\n";
   const largeArtifact = await largeCall("context_project_artifact", {
     action: "upsert",
@@ -563,21 +642,21 @@ try {
       view: "active",
     })
   ).structuredContent.todo.revision;
-  const requiredId = largeArtifact.structuredContent.todo.artifacts[0].id;
+  const requiredId = largeArtifact.structuredContent.artifact_id;
 
   function readCompleteOrientation(response) {
     assert.equal(response.isError, undefined);
     assert.ok(response.content[0].text.length > 45000);
     const text = response.content[0].text;
-    const orientation = response.structuredContent.brief ?? response.structuredContent;
+    const orientation = response.structuredContent.context_loaded
+      ? response.structuredContent.brief
+      : response.structuredContent;
     assert.match(text, /# Context brief/);
     assert.doesNotMatch(text, /\[Display truncated;/);
     for (const value of [
-      orientation.project.context.current_state.evidence[0].text,
-      orientation.project.context.current_state.evidence.at(-1).text,
+      largeBody,
       largeId,
       requiredId,
-      supersededId,
       frozen.projects[0].id,
       "Approved direction, not execution permission",
       "Retain the causal explanation",
@@ -586,15 +665,11 @@ try {
       "Not yet verified",
       "Do not infer approval",
       "Which remaining uncertainty needs evidence?",
-      '"approval": "draft"',
-      '"approval": "approved"',
-      '"supersedes":',
-      "https://example.test/orientation-reference",
       "Qualified tracking snapshot",
       '"coverage": "partial"',
       "2025-01-01T05:30:00.123+05:30",
       "Read the explicitly qualified source, not its neighbors",
-      "Exact historical evidence",
+      "Historical",
       '"context_refs":',
       '"watch":',
       '"next_cursor":',
@@ -605,12 +680,11 @@ try {
       '"lifecycle": "current"',
     ])
       assert.ok(text.includes(value), `Missing orientation text value: ${value}`);
-    assert.ok(text.indexOf("## Required reading") < text.indexOf("## Document catalog"));
-    for (const entry of orientation.artifact_catalog) {
-      assert.ok(text.includes(JSON.stringify(entry.read, null, 2)));
-      assert.ok(text.includes(entry.artifact.path));
+    for (const entry of orientation.document_index) {
+      assert.ok(text.includes(JSON.stringify(entry.read, null, 2).replaceAll("\n", "\n  ")));
+      assert.ok(text.includes(entry.version));
     }
-    if (response.structuredContent.brief) {
+    if (response.structuredContent.context_loaded) {
       assert.ok(text.includes(response.structuredContent.guidance));
     } else {
       assert.match(text, /## Session evidence/);
@@ -621,15 +695,12 @@ try {
         assert.ok(text.includes(entry.excerpt));
     }
     assert.equal(orientation.selected, largeId);
-    assert.match(
-      orientation.project.context.current_state.evidence.at(-1).text,
-      /LATE_ORIENTATION_FINDING/,
-    );
+    assert.equal(orientation.brief.body, largeBody);
     assert.equal(
-      orientation.artifact_catalog.find((entry) => entry.artifact.id === requiredId).artifact
-        .required,
+      orientation.document_index.find((entry) => entry.artifact_id === requiredId).required,
       true,
     );
+    assert.equal(orientation.project.context.artifacts, undefined);
     assert.ok(
       orientation.watch.some((entry) => entry.id === largeId && entry.revision === largeVersion),
     );
@@ -657,21 +728,22 @@ try {
   readCompleteOrientation(await largeCall("context_project", { action: "refresh" }));
   const beforeRecapSession = loadSession(largeSession);
   const largeRecap = readCompleteOrientation(await largeCall("context_project_recap"));
-  assert.deepEqual(largeRecap.required_artifacts, []);
+  assert.equal(largeRecap.brief.body, largeBody);
+  assert.equal(largeRecap.required_artifacts, undefined);
   assert.deepEqual(
     loadSession(largeSession),
     beforeRecapSession,
     "recap must not refresh or observe",
   );
   // Read one known target from the actual text surface, not a structured-only navigation path.
-  const expectedRead = largeAttached.required_artifacts[0].read;
-  const exactReadJson = JSON.stringify(expectedRead, null, 2);
+  const expectedRead = largeAttached.document_index.find((d) => d.artifact_id === requiredId).read;
+  const exactReadJson = JSON.stringify(expectedRead, null, 2).replaceAll("\n", "\n  ");
   assert.ok(largeAttachResponse.content[0].text.includes(exactReadJson));
-  const targetBlock = largeAttachResponse.content[0].text.match(
-    /Exact pinned read target\n\n```json\n(\{[\s\S]*?\})\n```/,
+  const targetAt = largeAttachResponse.content[0].text.indexOf(exactReadJson);
+  assert.ok(targetAt >= 0, "exact pinned target must be usable from text");
+  const textRead = JSON.parse(
+    largeAttachResponse.content[0].text.slice(targetAt, targetAt + exactReadJson.length),
   );
-  assert.ok(targetBlock, "required read object must be independently usable from text");
-  const textRead = JSON.parse(targetBlock[1]);
   assert.deepEqual(textRead, expectedRead);
   const { tool: requiredTool, ...requiredArgs } = textRead;
   const requiredRead = await largeCall(requiredTool, requiredArgs);
@@ -685,15 +757,9 @@ try {
     view: "active",
   });
   assert.equal(largeGet.isError, undefined);
-  assert.match(largeGet.content[0].text, /\[Display truncated;/);
-  assert.equal(
-    largeGet.content[0].text.slice(0, 45000),
-    JSON.stringify(largeGet.structuredContent, null, 2).slice(0, 45000),
-  );
-  assert.match(
-    largeGet.structuredContent.todo.current_state.evidence.at(-1).text,
-    /LATE_ORIENTATION_FINDING/,
-  );
+  assert.doesNotMatch(largeGet.content[0].text, /LATE_ORIENTATION_FINDING/);
+  assert.ok(largeGet.structuredContent.documents.some((d) => d.artifact_id === largeBrief.id));
+  assert.equal(largeGet.structuredContent.todo.current_state, undefined);
   assert.equal(
     loadSession(largeSession).selected_meta.brief_tokens,
     loadedEstimate,
@@ -759,9 +825,74 @@ try {
         arguments: { _session_id: "generic-large" },
       }),
     );
-    assert.deepEqual(genericLargeRecap.required_artifacts, []);
+    assert.equal(genericLargeRecap.brief.body, largeBody);
   } finally {
     await genericClient.close().catch(() => {});
+  }
+
+  // Noninteractive outcome evidence and replay-before-preview at the question cap.
+  const capCreated = await call("context_project", {
+    action: "create",
+    title: "Question cap",
+    outcome: "Replay ordering",
+  });
+  const capId = capCreated.structuredContent.todo.id;
+  const capFirst = await call("context_project_checkpoint", {
+    id: capId,
+    revision: 1,
+    key: "cap-first",
+    changes: {
+      outcome: "User-approved goal",
+      approval_evidence: "User explicitly approves this exact goal",
+      questions: Array.from({ length: 79 }, (_, i) => ({
+        text: `Question ${i}: ${"q".repeat(600)}`,
+      })),
+    },
+  });
+  assert.equal(capFirst.isError, undefined);
+  assert.deepEqual(capFirst.structuredContent.todo.outcome_approval, {
+    source: "user_evidence",
+    evidence: "User explicitly approves this exact goal",
+    recorded_at_revision: 2,
+  });
+  const capInput = {
+    id: capId,
+    revision: 2,
+    key: "cap-last",
+    changes: { questions: [{ text: "Last question" }] },
+  };
+  const capSaved = await call("context_project_checkpoint", capInput);
+  assert.equal(capSaved.isError, undefined);
+  assert.equal(capSaved.structuredContent.todo.open_questions.length, 80);
+  const capFull = await call("context_project", { action: "get", selector: capId, view: "full" });
+  assert.equal(capFull.isError, undefined);
+  assert.deepEqual(capFull.structuredContent.todo, capSaved.structuredContent.todo);
+  assert.equal(
+    capFull.structuredContent.todo.open_questions[78].text,
+    capFirst.structuredContent.todo.open_questions[78].text,
+  );
+  assert.ok(JSON.stringify(capFull.structuredContent).length > 45000);
+  assert.ok(capFull.content[0].text.length < JSON.stringify(capFull.structuredContent).length);
+  assert.match(capFull.content[0].text, /Display truncated/);
+  assert.deepEqual(
+    (await call("context_project_checkpoint", { ...capInput, revision: 999 })).structuredContent
+      .todo,
+    capSaved.structuredContent.todo,
+  );
+  for (const changes of [
+    { evidence: {} },
+    { decisions: [] },
+    { references: [] },
+    { current_state: {} },
+    { questions: [{ text: "Different digest" }] },
+  ]) {
+    const denied = await call("context_project_checkpoint", { ...capInput, changes });
+    assert.equal(denied.isError, true);
+    assert.deepEqual(
+      (await call("context_project", { action: "get", selector: capId, view: "full" }))
+        .structuredContent.todo,
+      capSaved.structuredContent.todo,
+    );
   }
 
   // Shared external metadata journey, receipts, invalid rollback, replay and fresh readback.

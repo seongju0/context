@@ -7,7 +7,7 @@ description: Checkpoint consequential unsaved understanding for the currently at
 
 1. Confirm the attached project (`context` `action: "status"`). If none is attached, report that no project is attached and stop.
 2. Review what changed in this session that a fresh session must know without reopening code, history, or reports: causal findings, choices/reasons/rejected alternatives, constraints, uncertainty, and consequential completion implications.
-3. Update substantial `research` or `design` documents via `context_project_artifact` only when future work needs the body (not every output or QA receipt).
-4. Commit structured changes atomically via `context_project_checkpoint` using ID-addressed `evidence: { add, update, remove }`.
-5. If nothing meaningful changed, call `context_project_ack` with `reason: "no_change"` instead of an empty checkpoint.
+3. Update the intrinsic Brief for concise understanding and pointers; update owning research/design topics for detailed rules, reasons and scoped approval provenance. Use `context_project_artifact` with current owner revision and expected_version in every existing-update mode; omit unchanged metadata and kind for Brief. Reconcile affected claims without inventing approval. Topic/archive bodies are read on demand, not injected by the index. The source archive is immutable historical provenance, not a decision register or editable document.
+4. Use `context_project_checkpoint` only for title/outcome/status/depends_on/questions/external_links. Outcome changes need actual current-request approval evidence; saved sign-off is not action authority. Retired evidence/decision/reference writes reject. Each write is atomic, not the whole multi-document maintenance pass; inspect catalog/body after uncertain writes before retrying.
+5. If no unsaved understanding remains (including after document saves already made), call `context_project_ack` with `reason: "no_change"` instead of an empty checkpoint.
 6. Do not begin further implementation after checkpointing.

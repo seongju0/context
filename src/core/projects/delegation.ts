@@ -1,11 +1,7 @@
 import { isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import {
-  artifactBytes,
-  decodeOwner,
-  isDatabaseFilePath,
-  withExistingRead,
-} from "../shared/database.ts";
+import { decodeOwner, isDatabaseFilePath, withExistingRead } from "../shared/database.ts";
+import { documentBytes } from "./documents.ts";
 import { artifactPathPattern } from "./state.ts";
 import { configuredRoot } from "./storage.ts";
 import { PAGE_CHARS, textPage } from "../shared/retrieval.ts";
@@ -73,14 +69,14 @@ export function validateArtifactDelegation(value: unknown): ArtifactDelegation {
 function body(db: DatabaseSync, root: string, target: ArtifactGrant): string {
   const row = db.prepare("SELECT id,document FROM owners WHERE id=?").get(target.id);
   if (!row) throw new Error("Assigned artifact owner is unavailable; report to parent");
-  const item = decodeOwner(root, row);
-  const artifact = item.todo.artifacts.find((row) => row.id === target.artifact_id);
+  const item = decodeOwner(db, root, row);
+  const artifact = item.documents.find((row) => row.id === target.artifact_id);
   if (!artifact) throw new Error("Assigned artifact is unavailable; report to parent");
-  if (artifact.path !== target.expected_version)
+  if (artifact.current_version !== target.expected_version)
     throw new Error(
       "Assigned artifact changed; report the version mismatch to parent for direction. Do not drop the pin.",
     );
-  return artifactBytes(db, target.id, artifact.path).toString("utf8");
+  return documentBytes(db, target.id, artifact.id, artifact.current_version).toString("utf8");
 }
 /** Initial spawn preparation only: capture the parent's configured root (or explicit DB file) and verify all pins. */
 export function prepareArtifactDelegation(

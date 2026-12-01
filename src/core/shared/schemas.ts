@@ -11,7 +11,6 @@ const str = (maxLength = 2000, minLength = 1): JsonSchema => ({
 const id: JsonSchema = { type: "string", pattern: "^[a-f0-9]{8}-[a-f0-9-]{27}$" };
 const revision: JsonSchema = { type: "integer", minimum: 1 };
 const enumOf = (values: readonly string[]): JsonSchema => ({ type: "string", enum: [...values] });
-const strings: JsonSchema = { type: "array", items: str(), maxItems: 30 };
 const obj = (properties: Record<string, JsonSchema>, required?: string[]): JsonSchema => ({
   type: "object",
   properties,
@@ -19,14 +18,9 @@ const obj = (properties: Record<string, JsonSchema>, required?: string[]): JsonS
   additionalProperties: false,
 });
 
-export const evidenceSchema = obj({
-  add: strings,
-  update: { type: "array", items: obj({ id, text: str() }, ["id", "text"]), maxItems: 30 },
-  remove: { type: "array", items: id, maxItems: 30, uniqueItems: true },
-});
-
 export const retiredCurrentState: JsonSchema = {
-  description: "RETIRED: always rejected; use evidence add/update/remove",
+  description:
+    "RETIRED: always rejected; read/update the Brief or owning topic; consult the historical source archive",
 };
 
 const observationSchema = {
@@ -86,25 +80,11 @@ export const changesSchema = obj({
   title: str(300),
   outcome: str(3000),
   status: enumOf(statuses),
-  evidence: evidenceSchema,
+  evidence: retiredCurrentState,
   current_state: retiredCurrentState,
   depends_on: { type: "array", items: id, maxItems: 100, uniqueItems: true },
-  references: strings,
-  decisions: {
-    type: "array",
-    items: obj(
-      {
-        id,
-        summary: str(),
-        rationale: str(),
-        approval: enumOf(["draft", "approved"]),
-        evidence: strings,
-        supersedes: id,
-      },
-      ["summary", "rationale", "approval", "evidence"],
-    ),
-    maxItems: 80,
-  },
+  references: retiredCurrentState,
+  decisions: retiredCurrentState,
   questions: {
     type: "array",
     items: obj({ id, text: str(), resolution: str() }, ["text"]),
@@ -268,7 +248,11 @@ export const toolSchemas = {
     {
       id,
       expected_revision: revision,
-      source_kind: enumOf(["evidence", "reference", "decision", "question"]),
+      source_kind: {
+        ...enumOf(["evidence", "reference", "decision", "question"]),
+        description:
+          "Question-only reads; retired evidence/reference/decision values always reject with source-archive guidance",
+      },
       index: { type: "integer", minimum: 0 },
       record_id: id,
       view: enumOf(["active", "full"]),
@@ -293,13 +277,14 @@ export const toolSchemas = {
       id,
       revision,
       reason: str(),
-      consult_on_demand_decisions: { type: "array", items: id, maxItems: 80, uniqueItems: true },
+      consult_on_demand_decisions: retiredCurrentState,
       consult_on_demand_artifacts: { type: "array", items: id, maxItems: 200, uniqueItems: true },
-      restore_decisions: { type: "array", items: id, maxItems: 80, uniqueItems: true },
+      restore_decisions: retiredCurrentState,
       restore_artifacts: { type: "array", items: id, maxItems: 200, uniqueItems: true },
-      evidence: evidenceSchema,
+      evidence: retiredCurrentState,
       current_state: retiredCurrentState,
-      references: strings,
+      decisions: retiredCurrentState,
+      references: retiredCurrentState,
       retire_artifacts: { type: "array", items: id, maxItems: 200, uniqueItems: true },
     },
     ["id", "revision", "reason"],

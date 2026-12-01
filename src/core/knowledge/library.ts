@@ -300,13 +300,13 @@ function validateOrigin(db: DatabaseSync, origin: Input) {
   const row = db.prepare("SELECT document FROM owners WHERE id=?").get(origin.project_id);
   if (!row) throw new Error("Origin project not found");
   if (origin.artifact_id !== undefined) {
-    const project = validate(JSON.parse(String(row.document)));
+    validate(JSON.parse(String(row.document)));
     if (
-      !project.artifacts.some((a) => a.id === origin.artifact_id) ||
-      !origin.artifact_version.startsWith(`artifacts/${origin.artifact_id}-`) ||
       !db
-        .prepare("SELECT 1 FROM artifact_revisions WHERE owner_id=? AND version=?")
-        .get(origin.project_id, origin.artifact_version)
+        .prepare(
+          "SELECT 1 FROM project_documents d JOIN project_document_revisions r ON r.owner_id=d.owner_id AND r.document_id=d.id WHERE d.owner_id=? AND d.id=? AND r.version=?",
+        )
+        .get(origin.project_id, origin.artifact_id, origin.artifact_version)
     )
       throw new Error("Origin must identify an actual committed version of the source artifact");
   }

@@ -1,4 +1,5 @@
 export * from "./projects/artifacts.ts";
+export * from "./projects/documents.ts";
 export * from "./projects/delegation.ts";
 export * from "./projects/dependencies.ts";
 export * from "./projects/project-search.ts";

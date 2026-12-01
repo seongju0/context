@@ -1,9 +1,10 @@
 import type { Located } from "./storage.ts";
-import { artifactBytes, readRows, withRead } from "../shared/database.ts";
+import { readRows, withRead } from "../shared/database.ts";
+import { documentBytes, documentDescriptor } from "./documents.ts";
+import { artifactProvenance } from "./records.ts";
 import { projectLinks } from "../links/links.ts";
-import { dependencyView, prerequisites } from "./dependencies.ts";
+import { dependencyView, prerequisites, effects } from "./dependencies.ts";
 import type { Todo } from "./state.ts";
-
 export const selectionEntry = "context-selection-v1";
 export function restoreSelection(entries: readonly any[]): string | undefined {
   let id: string | undefined;
@@ -23,122 +24,105 @@ export const summary = (item: Located) => ({
   depends_on: item.todo.depends_on,
 });
 export function compact(todo: Todo) {
-  const superseded = new Set(todo.decisions.flatMap((d) => (d.supersedes ? [d.supersedes] : [])));
-  const policy = todo.context_policy;
-  const { next_actions: _legacyActions, current_state, ...current } = todo;
+  const { last_checkpoint: _retry, context_policy: _visibility, ...current } = todo;
+  return { ...current, open_questions: todo.open_questions.filter((q) => !q.resolution) };
+}
+/** One SQL-derived projection shared by project get and unified project reads. No document bodies. */
+export function projectReadView(
+  rows: Located[],
+  item: Located,
+  view: "active" | "full" = "active",
+) {
   return {
-    ...current,
-    current_state: { evidence: current_state.evidence },
-    context_policy: undefined,
-    decisions: todo.decisions.filter(
-      (d) => !superseded.has(d.id) && !policy?.consult_on_demand_decisions.includes(d.id),
-    ),
-    open_questions: todo.open_questions.filter((q) => !q.resolution),
-    artifacts: todo.artifacts.filter(
-      (a) => a.lifecycle === "current" && !policy?.consult_on_demand_artifacts.includes(a.id),
-    ),
-    last_checkpoint: undefined,
+    ...effects(rows, item),
+    todo: view === "full" ? item.todo : compact(item.todo),
+    documents: item.documents
+      .filter(
+        (document) =>
+          view === "full" ||
+          document.role !== "topic" ||
+          artifactProvenance(item.todo, document).in_active_context,
+      )
+      .map(documentDescriptor),
   };
 }
-function assembleOrientation(root: string, id: string, requiredBodies: boolean) {
+function assembleOrientation(root: string, id: string) {
   return withRead(root, (db, root) => {
     const rows = readRows(db, root);
     const item = rows.find((row) => row.todo.id === id);
     if (!item) throw new Error("Project not found");
+    const inlineBrief = (source: Located) => {
+      const document = source.documents.find((doc) => doc.role === "brief")!;
+      return {
+        ...documentDescriptor(document),
+        body: documentBytes(db, source.todo.id, document.id, document.current_version).toString(
+          "utf8",
+        ),
+      };
+    };
     const dependencyItems = prerequisites(rows, item);
     const watch = new Map([[item.todo.id, item.todo.revision]]);
-    const grounding: {
+    const grounding: Array<{
       reference_id: string;
+      reason: string;
+      origin?: { type: string; [key: string]: unknown };
       source_owner_id: string;
       source_revision: number;
-      context: Pick<
-        ReturnType<typeof compact>,
-        "title" | "outcome" | "current_state" | "decisions" | "open_questions" | "references"
-      >;
-    }[] = [];
-    const artifact_catalog: {
-      reference_id: string;
-      source_owner_id: string;
-      artifact: Todo["artifacts"][number];
-      read: Record<string, unknown>;
-    }[] = [];
-    const required_artifacts: {
-      source_owner_id: string;
-      artifact_id: string;
-      title: string;
-      kind: string;
-      description: string;
-      chars: number;
-      version: string;
-      read: Record<string, unknown>;
-    }[] = [];
+      context: ReturnType<typeof compact>;
+      brief: ReturnType<typeof inlineBrief>;
+    }> = [];
+    const document_index: Array<
+      ReturnType<typeof documentDescriptor> & {
+        reference_id?: string;
+        reason?: string;
+        origin?: { type: string; [key: string]: unknown };
+      }
+    > = [];
     for (const ref of item.todo.context_refs) {
       const source = rows.find(
         (row) =>
           row.todo.id === (ref.kind === "artifact" ? ref.source_owner_id : ref.source_project_id),
       )!;
       watch.set(source.todo.id, source.todo.revision);
-      if (ref.kind === "project-grounding") {
-        const active = compact(source.todo);
-        const context = {
-          title: active.title,
-          outcome: active.outcome,
-          current_state: active.current_state,
-          decisions: active.decisions,
-          open_questions: active.open_questions,
-          references: active.references,
-        };
+      if (ref.kind === "project-grounding")
         grounding.push({
           reference_id: ref.id,
+          reason: ref.reason,
+          ...(ref.origin ? { origin: ref.origin } : {}),
           source_owner_id: source.todo.id,
           source_revision: source.todo.revision,
-          context,
+          context: compact(source.todo),
+          brief: inlineBrief(source),
         });
-      } else {
-        const artifact = source.todo.artifacts.find((a) => a.id === ref.artifact_id)!;
+      else {
+        const document = source.documents.find((doc) => doc.id === ref.artifact_id)!;
         if (
-          artifact.lifecycle !== "current" ||
-          source.todo.context_policy?.consult_on_demand_artifacts.includes(artifact.id)
+          document.role !== "topic" ||
+          !artifactProvenance(source.todo, document).in_active_context
         )
           continue;
-        const read = {
-          tool: "context_project_artifact",
-          action: "read",
-          id: source.todo.id,
-          artifact_id: artifact.id,
-          expected_version: artifact.path,
-        };
-        artifact_catalog.push({
+        document_index.push({
+          ...documentDescriptor(document),
           reference_id: ref.id,
-          source_owner_id: source.todo.id,
-          artifact,
-          read,
+          reason: ref.reason,
+          ...(ref.origin ? { origin: ref.origin } : {}),
         });
-        if (artifact.required && requiredBodies)
-          required_artifacts.push({
-            source_owner_id: source.todo.id,
-            artifact_id: artifact.id,
-            title: artifact.title,
-            kind: artifact.kind,
-            description: artifact.description,
-            chars: artifactBytes(db, source.todo.id, artifact.path).toString("utf8").length,
-            version: artifact.path,
-            read,
-          });
       }
     }
+    for (const document of item.documents)
+      if (document.role === "archive") document_index.push(documentDescriptor(document));
     dependencyItems.forEach((row) => watch.set(row.todo.id, row.todo.revision));
-    const context = compact(item.todo);
-    context.artifacts = artifact_catalog
-      .filter((a) => a.source_owner_id === item.todo.id)
-      .map((a) => a.artifact);
     return {
-      context_model: 2 as const,
+      context_model: 3 as const,
       selected: item.todo.id,
-      project: { directory: item.directory, context, dependency: dependencyView(rows, item) },
+      project: {
+        directory: item.directory,
+        context: compact(item.todo),
+        dependency: dependencyView(rows, item),
+      },
+      brief: inlineBrief(item),
+      document_index,
       grounding,
-      artifact_catalog,
-      required_artifacts,
       prerequisites: dependencyItems.map((row) => ({
         ...summary(row),
         dependency: dependencyView(rows, row),
@@ -148,12 +132,12 @@ function assembleOrientation(root: string, id: string, requiredBodies: boolean) 
     };
   });
 }
-/** Snapshot of direct grounding and catalogs only; never recursively expands references. */
+/** Only selected and direct-grounding Brief bodies are loaded, never topic/archive bodies. */
 export async function orientationBundle(root: string, id: string) {
-  return assembleOrientation(root, id, false);
+  return assembleOrientation(root, id);
 }
 export async function resumeBundle(root: string, id: string) {
-  return assembleOrientation(root, id, true);
+  return assembleOrientation(root, id);
 }
 export type OrientationBundle = Awaited<ReturnType<typeof resumeBundle>>;
 export { guidance, guidanceFor, type GuidanceHost } from "../shared/guidance.ts";

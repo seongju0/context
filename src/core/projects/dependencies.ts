@@ -1,6 +1,6 @@
 import type { Located } from "./storage.ts";
 
-export function validateGraph(rows: Located[]) {
+export function validateGraph(rows: { todo: { id: string; depends_on: string[] } }[]) {
   const byId = new Map(rows.map((row) => [row.todo.id, row]));
   const counts = new Map<string, number>();
   const downstream = new Map<string, string[]>();

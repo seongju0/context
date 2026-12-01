@@ -8,16 +8,27 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  readDocuments,
+  insertDocument,
+  updateDocument,
+  insertDocumentRevision,
+  documentBytes,
+  nextDocumentOrdinal,
+  type ProjectDocument,
+  type DocumentMetadata,
+} from "./documents.ts";
+import {
   applyChanges,
   createTodo,
-  rejectRetiredCurrentState,
+  rejectRetiredProject4Changes,
+  needsApproval,
+  type OutcomeConsent,
   validate,
   type Changes,
   type Todo,
 } from "./state.ts";
 import { effects, validateGraph, validateTransition } from "./dependencies.ts";
 import {
-  artifactBytes,
   canonicalRoot,
   decodeOwner,
   insertOwner,
@@ -31,7 +42,12 @@ import {
 } from "../shared/database.ts";
 
 /** directory is a deprecated legacy locator, not a physical document directory. */
-export type Located = { directory: string; todo: Todo; parent_id?: string };
+export type Located = {
+  directory: string;
+  todo: Todo;
+  documents: ProjectDocument[];
+  parent_id?: string;
+};
 export function configuredRoot(): string {
   const configured = process.env.CONTEXT_STORE_PATH?.trim();
   return resolve(configured || join(homedir(), ".local", "share", "context"));
@@ -43,7 +59,7 @@ export async function readKnown(root: string, item: Located): Promise<Located> {
   return withRead(root, (db, root) => {
     const row = db.prepare("SELECT id,document FROM owners WHERE id=?").get(item.todo.id);
     if (!row) throw new Error(`Project not found: ${item.todo.id}`);
-    return decodeOwner(root, row);
+    return decodeOwner(db, root, row);
   });
 }
 export async function list(root: string): Promise<Located[]> {
@@ -95,10 +111,15 @@ export async function create(
       const parent_id = undefined;
       project.depends_on = depends_on;
       validate(project);
-      const item = { todo: project, parent_id, directory: locator(root, project.id, parent_id) };
+      insertOwner(db, project, parent_id);
+      const item = {
+        todo: project,
+        documents: readDocuments(db, project.id),
+        parent_id,
+        directory: locator(root, project.id, parent_id),
+      };
       rows.push(item);
       validateGraph(rows);
-      insertOwner(db, project, parent_id);
       return effects(rows, item);
     },
     signal,
@@ -125,8 +146,11 @@ function saveUpdate(db: DatabaseSync, rows: Located[], item: Located, _activity:
 }
 export type MutationContext = {
   rows: Located[];
-  readArtifact: (version: string) => Buffer;
-  writeArtifact: (version: string, bytes: Uint8Array) => void;
+  readArtifact: (documentId: string, version: string) => Buffer;
+  writeArtifact: (documentId: string, version: string, bytes: Uint8Array) => void;
+  insertDocument: (document: DocumentMetadata) => void;
+  updateDocument: (document: DocumentMetadata) => void;
+  nextOrdinal: () => number;
 };
 /**
  * Transform synchronously inside one write transaction: artifact bytes and the owner
@@ -152,23 +176,33 @@ export async function mutate(
       const proposed = synchronous(
         transform(structuredClone(item.todo), item, {
           rows,
-          readArtifact: (version) => artifactBytes(db, item.todo.id, version),
-          writeArtifact: (version, bytes) => {
-            db.prepare("INSERT INTO artifact_revisions(owner_id,version,body) VALUES(?,?,?)").run(
-              item.todo.id,
-              version,
-              bytes,
-            );
+          readArtifact: (documentId, version) =>
+            documentBytes(db, item.todo.id, documentId, version),
+          writeArtifact: (documentId, version, bytes) =>
+            insertDocumentRevision(db, item.todo.id, documentId, version, bytes),
+          insertDocument: (document) => {
+            if (document.owner_id !== item.todo.id) throw new Error("Document owner mismatch");
+            insertDocument(db, document);
           },
+          updateDocument: (document) => {
+            if (document.owner_id !== item.todo.id) throw new Error("Document owner mismatch");
+            updateDocument(db, document);
+          },
+          nextOrdinal: () => nextDocumentOrdinal(db, item.todo.id),
         }),
       );
       if ("blockers" in proposed || (proposed.status as string) === "blocked")
         throw new Error("Use depends_on instead of legacy blockers/blocked status");
       const next = validate(proposed);
+      if (
+        next.outcome !== item.todo.outcome ||
+        JSON.stringify(next.outcome_approval) !== JSON.stringify(item.todo.outcome_approval)
+      )
+        throw new Error("Outcome and approval changes must use checkpoint so consent is checked");
       if (activity && next.status === "todo") next.status = "in_progress";
       if (next.id !== item.todo.id || next.type !== item.todo.type)
         throw new Error("Cannot change identity/type");
-      const updated = { ...item, todo: next };
+      const updated = { ...item, todo: next, documents: readDocuments(db, item.todo.id) };
       const nextRows = rows.map((row) => (row.todo.id === item.todo.id ? updated : row));
       validateReferences(nextRows);
       validateTransition(item, updated, nextRows);
@@ -190,9 +224,10 @@ export async function checkpoint(
   key: string,
   session_id: string,
   signal?: AbortSignal,
+  nativeConfirmation?: { session_id: string },
 ) {
   rejectRetiredLinear(changes);
-  rejectRetiredCurrentState(changes);
+  rejectRetiredProject4Changes(changes);
   return withWrite(
     root,
     (db, root) => {
@@ -209,7 +244,23 @@ export async function checkpoint(
       }
       if (item.todo.revision !== revision)
         throw new Error("Stale revision; read the project before checkpointing");
-      const next = applyChanges(item.todo, changes);
+      let consent: OutcomeConsent | undefined;
+      if (nativeConfirmation !== undefined) {
+        if (
+          typeof nativeConfirmation.session_id !== "string" ||
+          !nativeConfirmation.session_id.trim() ||
+          nativeConfirmation.session_id !== session_id
+        )
+          throw new Error("Native confirmation must match the checkpoint session_id");
+        consent = { source: "native_confirmation", session_id };
+      }
+      if (needsApproval(item.todo, changes) && !consent)
+        throw new Error(
+          "Outcome change requires explicit approval_evidence or native confirmation",
+        );
+      if (changes.approval_evidence)
+        consent = { source: "user_evidence", evidence: changes.approval_evidence };
+      const next = applyChanges(item.todo, changes, consent);
       const now = new Date().toISOString();
       const activity =
         Object.keys(changes).some((key) => !["status", "approval_evidence"].includes(key)) ||

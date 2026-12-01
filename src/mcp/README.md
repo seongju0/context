@@ -30,13 +30,19 @@ flowchart LR
 
 ## Response Policy
 
-- **Complete orientation:** `context` attach/refresh, `context_project` resume/refresh, and `context_project_recap` return complete, sectioned Markdown text with full explanations, source attribution and pinned read targets. Their full canonical JSON values remain in `structuredContent`; text is intentionally no longer JSON-parseable or text-equal to that object. Context does not slice these responses mid-document. Shared rendering lives in `core/projects/brief.ts`; this adapter owns the host guidance/envelope, and `recap.ts` owns bounded transcript collection. Recap supplies no resume-only required descriptors and does not refresh or acknowledge the loaded brief.
+- **Complete orientation:** `context` attach/refresh, `context_project` resume/refresh, and `context_project_recap` return complete, sectioned Markdown text with full explanations, source attribution and pinned read targets. Their full canonical JSON values remain in `structuredContent`; text is intentionally no longer JSON-parseable or text-equal to that object. Context does not slice these responses mid-document. Shared rendering lives in `core/projects/brief.ts`; this adapter owns the host guidance/envelope, and `recap.ts` owns bounded transcript collection. Both resume and recap use context_model3: one exact Brief descriptor/body, one document_index and one-hop direct-source Brief grounding. Topics and the immutable source archive are descriptors only. Recap does not refresh, observe or acknowledge the loaded brief.
 - **Other results:** Ordinary JSON displays retain the 45,000-character text limit and truncation notice. Successful mutations use compact text receipts while retaining their full structured results. Record/artifact readers continue returning the same bounded page in text and structured content.
 - **Client boundary:** MCP clients own output limits, offloading and model context budgets. Complete server text does not guarantee that a client exposes every field to its model or that the model has read it.
 
 ### Loaded-brief estimate
 
 Normal attach/refresh stores `selected_meta.brief_tokens` as a character-based estimate of the shared Markdown brief body (`ceil(chars / 4)`, minimum 1). It excludes host guidance/envelope, recap evidence and later conversation/tool output; it is not provider billing or Pi's SDK token estimator. Observation and recap retain the loaded estimate rather than recomputing current saved context. Existing session estimates are not migrated on installation. Client offloading can further change what reaches the model.
+
+### Project reads and writes
+
+Pi, MCP and `context read kind:project` share active/full project read views with SQL-derived document descriptors, never a JSON catalog. Existing Brief/topic updates require current owner revision and expected_version in every mode; omitted metadata stays unchanged, Brief omits kind, and archives reject writes. Compact artifact receipts are flat `{saved:true, revision, artifact_id, version, status?}`; complete updated structured values retain the SQL catalog.
+
+Checkpoint accepts only metadata/questions/external_links and explicit outcome approval evidence. Both adapters reject retired fields before replay. A matching latest key defers exact digest/session replay to core without preview or UI; fresh calls check revision first. Knowledge and link authority remain separate. Source archives may exceed the 100000-character authoring cap only as immutable migration source, never editable content. Installation/reconnection does not migrate a live store; coordinate explicit all-project cutover separately.
 
 ## Session Isolation Matrix
 

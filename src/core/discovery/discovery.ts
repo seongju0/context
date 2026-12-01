@@ -4,8 +4,7 @@
  */
 import { withRead } from "../shared/database.ts";
 import { list, locate } from "../projects/storage.ts";
-import { effects } from "../projects/dependencies.ts";
-import { compact } from "../projects/session.ts";
+import { projectReadView } from "../projects/session.ts";
 import { discoverySummary } from "../projects/search.ts";
 import { collectKnowledgeMatches } from "../projects/project-search.ts";
 import { cursorPage, excerpt } from "../shared/retrieval.ts";
@@ -151,8 +150,7 @@ export async function contextOperation(root: string, input: unknown) {
   if (input.action === "read") {
     if (input.kind === "knowledge") return readKnowledge(root, input);
     const item = await locate(root, input.selector);
-    const full = effects(await list(root), item);
-    return (input.view ?? "active") === "active" ? { ...full, todo: compact(item.todo) } : full;
+    return projectReadView(await list(root), item, input.view ?? "active");
   }
   if (input.action !== "list" && input.action !== "search")
     throw new Error("Session actions belong to the Context adapter");

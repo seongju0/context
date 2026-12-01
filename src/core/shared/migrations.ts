@@ -3,18 +3,17 @@ import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { resolveStorePaths } from "./database.ts";
 import {
-  readRows,
-  resolveStorePaths,
-  schema,
-  validateDatabase,
-  validateReferences,
-  artifactBytes,
-  withExistingRead,
-} from "./database.ts";
+  readProject4Rows as readRows,
+  schema3 as schema,
+  validateProject4Database as validateDatabase,
+  validateProject4References as validateReferences,
+  project4ArtifactBytes as artifactBytes,
+  type LocatedProject4,
+} from "../projects/legacy-project4.ts";
 import { upgradeProject3, validateProject3, type Project3 } from "../projects/legacy-project3.ts";
 import { validateGraph } from "../projects/dependencies.ts";
-import type { Located } from "../projects/storage.ts";
 
 export const schema2 = `
 CREATE TABLE "owners"(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)) CHECK(json_extract(document,'$.id')=id) CHECK(json_extract(document,'$.version')=3) CHECK(json_extract(document,'$.type')='project'));
@@ -44,8 +43,12 @@ function normalize(sql: string) {
   return sql.trim().replace(/\s+/g, " ");
 }
 export function validateSchema2(db: DatabaseSync) {
-  if (db.prepare("PRAGMA user_version").get()?.user_version !== 2)
-    throw new Error("Expected exact source schema2");
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  if (typeof version === "number" && version > 3)
+    throw new Error(
+      "This offline command targets schema3 only; use migrate-project-memory inspect/verify for schema4. Do not reapply or reset.",
+    );
+  if (version !== 2) throw new Error("Expected exact source schema2");
   const actual = db
     .prepare("SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
     .all()
@@ -65,7 +68,7 @@ export function validateSchema2(db: DatabaseSync) {
   if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal")
     throw new Error("Expected source WAL");
 }
-function integrity(db: DatabaseSync, rows: Located[]) {
+function integrity(db: DatabaseSync, rows: LocatedProject4[]) {
   validateGraph(rows);
   validateReferences(rows);
   for (const row of rows)
@@ -188,6 +191,7 @@ export function upgradeSchema2InTransaction(
   expectedFingerprint: string,
   signal?: AbortSignal,
 ) {
+  const foreignKeys = db.prepare("PRAGMA foreign_keys").get()!.foreign_keys;
   db.exec("PRAGMA foreign_keys=OFF");
   try {
     db.exec("BEGIN IMMEDIATE");
@@ -230,7 +234,7 @@ export function upgradeSchema2InTransaction(
     if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
   } finally {
-    db.exec("PRAGMA foreign_keys=ON");
+    db.exec(`PRAGMA foreign_keys=${foreignKeys === 1 ? "ON" : "OFF"}`);
   }
 }
 export async function applyExternalLinksMigration(
@@ -267,7 +271,7 @@ export async function applyExternalLinksMigration(
     db.close();
   }
   const verified = verifyExternalLinksMigration(file, backupFile);
-  withExistingRead(file, readRows);
+  readSnapshot(file, current);
   return { status: "migrated", ...verified };
 }
 export function verifyExternalLinksMigration(target: string, backupPath: string) {

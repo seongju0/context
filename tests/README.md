@@ -27,6 +27,10 @@ Without that SDK, `npm test` and `npm run check` visibly skip the Pi suites; `np
 
 Tests create disposable stores, session files, and transcripts under temporary directories. Keep test targets explicit, close subprocesses and remove owned fixtures in `finally`, and never point a regression test at a user's database, journals, or installed configuration. Live host checks and external-service effects require their own authorization.
 
+### Brief/index acceptance boundary
+
+Current-runtime scenarios target schema4/Project5 and context_model3, not legacy findings/decision writers. Extend the existing SDK/stdio journeys for exact Brief body and complete Markdown (including late content beyond 45000 characters), flat artifact receipts, strict update pins, scalar native outcome consent, replay-before-preview at the question cap, retired/stale calls without UI, historical journal refresh and current-only worker grants despite retained old revisions. Usage checks distinguish old historical envelopes from new brief/index/grounding attribution and unknown capture from known zero. Migration fixtures belong to frozen offline codecs, followed by the explicit migration chain—not monkeypatched live compatibility. These synthetic checks prove neither model semantic adherence nor live adoption.
+
 ## Choose the existing owner
 
 | Contract                                                                   | Extend             | What should stay real                                                           |
@@ -48,7 +52,7 @@ These suites own different boundaries. Do not repeat every domain permutation th
 
 ### 1. Conversation → mutation → fresh readback
 
-`mcp/server.mjs` connects a real MCP client, creates and attaches a project, checkpoints evidence, then reads saved state through tools. Its artifact scenario saves a document, reads pinned lines, and applies a real anchored edit.
+`mcp/server.mjs` connects a real MCP client, creates and attaches a project, updates metadata and the intrinsic Brief, then reads saved state and the SQL catalog through tools. Its artifact scenario saves a document, reads pinned lines, and applies a real anchored edit.
 
 For a new behavior, extend that journey and assert the user-visible outcome through a subsequent read. Do not stop at “the handler returned success” or replace the library writer with a stub. A fresh read through the API—or a reopened client/process when restart continuity is the behavior under test—should expose a missing or incorrect write.
 

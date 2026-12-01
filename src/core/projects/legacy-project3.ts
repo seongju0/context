@@ -1,6 +1,6 @@
 // Frozen Project3 source contract. Used only by explicit schema2 migration.
 import { stableLinkId } from "./external-links.ts";
-import { validate, type Todo } from "./state.ts";
+import { validateProject4, type Project4 } from "./legacy-project4.ts";
 
 export const statuses = ["todo", "in_progress", "done", "canceled"] as const;
 export type Status = (typeof statuses)[number];
@@ -337,10 +337,10 @@ export function validateProject3(source: Project3): Project3 {
   return todo;
 }
 
-export function upgradeProject3(source: Project3): Todo {
+export function upgradeProject3(source: Project3): Project4 {
   validateProject3(source);
   const { linear, ...preserved } = structuredClone(source);
-  const external_links: Todo["external_links"] = [];
+  const external_links: Project4["external_links"] = [];
   if (linear) {
     const issueId = new URL(linear.url).pathname.split("/")[3];
     const observation = {
@@ -357,5 +357,5 @@ export function upgradeProject3(source: Project3): Todo {
       ...(Object.keys(observation).length ? { observation } : {}),
     });
   }
-  return validate({ ...preserved, version: 4, external_links });
+  return validateProject4({ ...preserved, version: 4, external_links });
 }

@@ -1,151 +1,98 @@
-# Core Domain (`src/core/`)
+# Core domain (`src/core/`)
 
-Node.js 26+ (`node:sqlite`) library organized around projects, reusable knowledge, and their relationships, with **no host SDK or UI dependencies**. Pi, MCP, and Antigravity integrations use these operations rather than implementing their own persistence rules.
+Node.js 26+ (`node:sqlite`) owns project memory, reusable knowledge and relationships without host SDK/UI dependencies. Pi and MCP share these operations; Antigravity uses MCP.
 
-## Storage Configuration
+## Storage configuration
 
-The default store is `~/.local/share/context/context.sqlite`. Set `CONTEXT_STORE_PATH` to a directory (which contains `context.sqlite`) or an explicit `.sqlite` / `.db` file path. Hosts can share this store while keeping their conversation attachment state separate.
+Default: `~/.local/share/context/context.sqlite`. `CONTEXT_STORE_PATH` accepts a directory or explicit `.sqlite` / `.db` path. Ordinary `withRead` can initialize a missing store. `withExistingRead` requires an existing supported store and initializes no domain data; SQLite may manage WAL/SHM sidecars. Never use the default store for synthetic checks.
 
-Ordinary library reads through `withRead` may create and initialize a missing store. `withExistingRead`, used by scoped readers and host probes, requires an existing supported store and never initializes domain data; SQLite may still manage WAL/SHM sidecars. Write operations validate and commit through the same database boundary. Use the exported `./core` package surface for external consumers; internal modules import their specific owners.
+## One information owner
 
-## Domain Model
-
-```mermaid
-flowchart TD
-  P["Project (owners)\ngoal, status, evidence[], decisions[],\nopen_questions[], references[], context_policy"]
-  A["Artifact Revisions\n(immutable BLOBs, version-pinned)"]
-  L["Links (context_links)\nrelated | contributes-to | uses | originated-in"]
-  K["Knowledge Library\n(independently versioned reusable docs)"]
-  O["Operation Receipts\n(session_id + key idempotency)"]
-
-  P -- "owns catalog →" --> A
-  P -- "depends_on (acyclic DAG)" --> P
-  P -- "context_refs (one-hop required grounding/artifact)" --> P
-  P <--> L
-  K <--> L
-  O -. "guards mutations" .-> K
-  O -. "guards mutations" .-> L
+```text
+Project metadata       identity / goal / status / questions / prerequisites / external links
+Intrinsic Brief        concise current understanding and uncertainty, with pointers
+Topic documents        detailed rules / rationale / alternatives / scoped approval provenance
+Source archive         exact pre-cutover owner JSON, historical and immutable
+Native history / QA    execution receipts
 ```
 
-## Agent-facing brief presentation
+Project5 has no live current_state, evidence, decisions, references, next_actions or artifacts array. There is no approval register or typed decision query. Authored agreement prose is useful provenance, not enforcement of arbitrary prose or permission to act. A changed outcome requires actual user evidence or native Pi confirmation; core stamps only the current outcome's optional `outcome_approval` scalar. Unrelated writes preserve it. Knowledge/link maintenance retains independent current-request authority gates.
 
-`projects/session.ts` owns active visibility and one-hop orientation assembly. `projects/brief.ts` derives readable Markdown from that assembled snapshot; it does not read the store, select relevant sentences, call a model, or change canonical data. Pi and MCP share its orientation/recap renderers and literal-data fencing while retaining their own session integration and evidence collection.
+## SQLite schema4 / Project5 invariants
 
-The view preserves full active explanations, approval states, source identities and pinned document navigation. Remaining fields stay visible as JSON metadata. Only an exactly duplicated selected-owner artifact array may be omitted; required descriptors and catalog entries remain separately readable. This is a presentation boundary, not a second authored summary or a claim of reduced tokens or better model adherence.
+Exact DDL, WAL, `user_version=4`, `context_model=5` and `application="pi-todo"` are validated. The application identity is intentionally unchanged.
+
+| Table                                       | Ownership                                                                                   |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `owners`                                    | Canonical Project5 metadata JSON, keyed by UUID                                             |
+| `project_documents`                         | Owner/document identity, stable ordinal, role, format, metadata and current version pointer |
+| `project_document_revisions`                | Immutable `(owner_id,document_id,version)` body BLOBs and UTF16 character counts            |
+| `retained_legacy_files`                     | Exact retained source/history bytes, not runtime fallback                                   |
+| `knowledge_entries` / `knowledge_revisions` | Independently versioned reusable knowledge                                                  |
+| `context_links` / `context_link_revisions`  | Associations and their history                                                              |
+| `context_operations`                        | Knowledge/link session-key digest receipts                                                  |
+| `store_metadata`                            | Schema/application/provenance markers                                                       |
+
+Document ordinals are nonnegative and unique per owner. Brief is ordinal0 and exactly one per project; SQL enforces at most one and domain validation enforces existence. Composite current-pointer/revision foreign keys include owner AND document identity. Metadata and body/pointer/ref/owner revision changes commit or roll back together. `Located.documents` is SQL-derived metadata, never a stored JSON catalog.
+
+## Read, load and edit
+
+`projects/session.ts` owns `projectReadView` for active/full project get and the discovery facade. Orientation context_model3 is `{selected,project:{directory,context,dependency},brief,document_index,grounding,prerequisites,links,watch}`. Exactly one selected Brief descriptor/body is inline; its body is not duplicated in project.context. The generated index includes only explicitly enrolled, non-hidden current topics plus the selected owner's immutable archive descriptor when present. Removing a ref removes topic enrollment. Own intrinsic Brief is not repeated in the index. Archive is a labelled historical descriptor exception, not a current governing topic.
+
+Direct project-grounding loads only that source's compact metadata and Brief in one hop, not its topics/archive/neighbors. Topic counts use stored revision metadata, not body reads. `projects/brief.ts` renders complete deterministic Markdown with safe literal blocks and residual metadata; it does not summarize, infer approval or choose different sources. Recap is read-only saved orientation plus bounded host-owned session evidence, not live verification or automatic progress prose.
+
+Descriptors are source-qualified: `{source_owner_id,artifact_id,role,kind,format,title,description,lifecycle,required,version,chars,applies_to,read_only,read}`. Versions are opaque; `.md` tokens do not imply physical files or content type. Character pages stay at most12000 characters, with pinned continuations; line reads require current expected_version on every page and return hash anchors.
+
+- New topics require title/kind/description/lifecycle/required/body; new kind is research/design and applies_to is empty if supplied. Topic bound200 excludes intrinsic roles.
+- Every existing update requires current owner revision AND expected_version, including metadata-only/full-body updates. Omitted metadata stays unchanged. Omit kind for Brief or to preserve an imported historical kind.
+- body/body_edits are exclusive. Anchored edits use original nonoverlapping ranges; Brief/topic authoring bound remains100000 characters. Brief cannot be hidden, retired or weakened from current/required.
+- Archive is migration-only, JSON and immutable. Its exact source body may exceed100000 characters: preservation exception, NOT larger editable bounds or a generic archive authoring API.
+- Compact save receipt is flat `{saved:true,revision,artifact_id,version,status?}`; full structured output retains refreshed SQL metadata. saveArtifact returns the affected ID directly, never inferred by list order.
+- After uncertain writes inspect current catalog/body before retrying. No automatic rebase, multi-document atomicity or guaranteed undo.
+
+Question-only `context_project_record` retains bounded revision-pinned reads. Literal search covers metadata/questions and direct explicit Brief/topic sources; archive body is full-view historical provenance only. No reconstructed decision query, FTS or recursive neighbor search. Tighten hides/restores/retires topics; unhiding a reference/superseded topic does not promote lifecycle. Refs remain context_link's responsibility.
 
 ## Maintaining current understanding
 
-When consequential understanding changes, the agent—not SQLite—must reconcile the affected explanation:
+Identify the old rule and affected representations, read current pinned sources, then replace or qualify contradicted claims in their owning documents. Preserve reasons, negation, uncertainty and source of agreement. Check changed excerpts before handoff. Literal search is not proof that every affected explanation was found. Direct-source access does not authorize edits to another owner or knowledge library. Consult historical source when current documents do not explain a governing constraint; do not infer currentness/approval, and ask on contradictions.
 
-1. **Identify and consult.** Name the old rule and known places carrying it. Use current sources; search within the owner for old wording or domain terms when a location is unknown, then follow the bounded, pinned read targets. Consult known companion explanations and prerequisites even when their wording differs. Literal search is not a completeness check.
-2. **Reconcile within authority.** Replace or qualify affected documents and visible records in one work pass. Distinguish current behavior, selected target, historical rationale, and unanswered choices beside each claim. Direct-source access does not grant permission to edit another owner or reusable knowledge.
-3. **Check the excerpts.** Inspect changed ranges and known related qualifications through supported readers or already returned current values before handoff. If evidence, ownership, or approval prevents reconciliation, state the specific remaining inconsistency instead of claiming it is complete.
+The format cutover is not thematic reorganization, semantic curation or identical initial exposure: former findings seed a transitional Brief, while former decisions/references remain available in exact archive source. No measured token benefit or model adherence follows from renderer/source tests.
 
-These steps apply to meaningful changes, not every read or routine write. They require neither a whole-store search nor a redundant full-document reread. Each document/checkpoint transaction protects its own data; a multi-document maintenance pass is not one atomic transaction, and successful writes do not certify semantic consistency.
+## Checkpoint ordering and consent
 
-### Fictional changed-direction example
-
-A project still runs **Runtime A** but selects **Runtime B** as its target. Two user choices settle retention of disposable app-owned proof-of-concept sessions and use of the configured resource profile for new app-owned sessions. Recovery remains unanswered. The current opening alone is not enough:
-
-| Surface                      | Before the choices                                    | Reconciled excerpt                                                                                                                                                                                                                                                          |
-| ---------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Opening                      | Runtime choice is open; three choices are pending.    | Runtime A remains executable. Runtime B is selected, not implemented. Two choices are settled; recovery remains open.                                                                                                                                                       |
-| Companion explanation        | Compare A and B before selecting an engine.           | B is selected. The A comparison remains historical rationale, not a reopened selection.                                                                                                                                                                                     |
-| Resource prerequisite        | New sessions require the restricted resource profile. | New app-owned sessions use the selected configured profile, with native approvals intact. The old restricted profile explains the earlier baseline; it is not the current prerequisite. No unrelated host history, configuration, or authentication deletion is authorized. |
-| Readiness                    | Settle all three choices before building.             | Retention and configured-profile choices are settled. Recovery still needs an answer; the design is not build-ready.                                                                                                                                                        |
-| Visible finding and question | Three decisions are unresolved.                       | The finding records the two selected choices and their scope. Only the recovery question remains unresolved; the two answers cannot resolve it implicitly.                                                                                                                  |
-
-A correct opening plus an old restricted-profile prerequisite would fail this example even if every anchored edit succeeded. Preserve the old reasons where useful, but qualify them locally. This is a documentation example, not a scripted model test or evidence of improved model adherence; tests can prove guidance delivery and retained tool behavior, not that an agent will reconcile every claim.
-
-## SQLite Schema 3 / Project 4 Invariants
-
-> **Do not break compatibility constants:** `shared/database.ts` validates exact DDL equality against `sqlite_schema`, `PRAGMA user_version = 3`, `PRAGMA journal_mode = wal`, `store_metadata.application = "pi-todo"`, and `store_metadata.context_model = "4"`. Renaming `"pi-todo"` or altering DDL breaks existing stores.
-
-| Table                                       | Responsibility                                                            |
-| ------------------------------------------- | ------------------------------------------------------------------------- |
-| `owners`                                    | Canonical Project JSON (`version: 4`, `type: "project"`) keyed by UUID    |
-| `artifact_revisions`                        | Immutable `(owner_id, version)` UTF-8/binary artifact body BLOBs          |
-| `retained_legacy_files`                     | Preserved unknown files from legacy JSON imports (read-only archive)      |
-| `knowledge_entries` / `knowledge_revisions` | Current pointer + immutable revision history for reusable knowledge       |
-| `context_links` / `context_link_revisions`  | Active/inactive associations + immutable revision history                 |
-| `context_operations`                        | `(session_id, key)` digest + result cache for idempotent mutation retries |
-| `store_metadata`                            | Schema/application/origin/fingerprint markers                             |
-
-Historical JSON roots and schema1 databases are no longer imported or upgraded. Schema2 stores require the explicit all-owner upgrade below; ordinary reads/writes reject them. Unsupported roots and incomplete-cutover markers are rejected rather than initialized as empty stores. Use `CONTEXT_STORE_PATH` for configuration; `PI_TODO_PATH` is no longer read.
+Public changes permit title/outcome/status/depends_on/questions/external_links/approval_evidence only. Retired Project4 fields and linear reject before replay or destructuring, even when empty or matching an old digest. Both adapters defer a matching latest key directly to core for exact digest/session replay before stale-revision checks, preview or UI (including question-cap replay). Fresh calls check revision before preview/approval. Core repeats authorization inside the transaction. Pi passes real native session confirmation as an internal eighth checkpoint argument after signal; it never mutates caller changes/digest or fabricates user evidence. MCP needs explicit evidence for changed outcomes. The latest checkpoint slot is not a project history ledger.
 
 ## External project links
 
-Project4 has `external_links: []`, separate from internal associations, required context references and ordinary reference strings. Context stores metadata; the agent uses an existing authorized external tool to inspect or act, then checkpoints useful observations. No URL fetch, provider dispatch, polling, status mapping or remote write occurs inside Context. A link grants no authority. Partial tracking coverage cannot justify completing a broader external item from this project's progress; broader actions require separate authorization, full-scope review and the external tool's protections.
+External relationships remain metadata, not provider execution. Checkpoint external_links uses explicit add/update/remove, stable IDs, at most30 entries, absolute credential-free HTTP(S) URLs and nonblank labels. Tracking requires whole/partial coverage; reference forbids coverage. Omitted scalars remain; observation replaces as a whole, null clears, changed canonical URL clears stale observations unless replaced. Missing observed_at means unknown freshness. No polling, status mapping or external write occurs. After uncertain remote effects inspect the remote system before retrying; a failed memory save never authorizes repeating a remote write.
 
-Use the existing checkpoint tool, for example:
+## Explicit all-project cutover
 
-```json
-{
-  "external_links": {
-    "add": [
-      {
-        "url": "https://tracker.example/items/42",
-        "label": "Routing scope",
-        "kind": "tracking",
-        "coverage": "partial"
-      }
-    ]
-  }
-}
-```
+This is a future separately authorized operational step, not installation or ordinary reads. Source implementation/synthetic tests do not prove live adoption. Coordinate stopped/drained Pi/MCP/direct writers and in-flight hooks; do not auto-discover, interrupt, reload or replace live processes/database paths. If coordination is unavailable, cutover is blocked.
 
-Adds return `external_link_ids` in full and compact receipts. Update/remove by stable ID; there is no bulk replacement. Each array and the final collection are bounded to 30. URLs are absolute HTTP(S), at most 2000 characters, without credentials; never store reusable access tokens. Labels are nonblank, at most 300 characters. Tracking requires whole/partial coverage; reference forbids it. Canonical URL identity detects duplicates and supports project selectors without changing the supplied URL. Shared URLs across projects are allowed and make URL selection ambiguous.
-
-Updates preserve omitted scalars. An observation replaces the whole object; null clears it. A changed canonical URL clears old observations unless replaced in the same patch. Changing to reference drops old tracking coverage; changing to tracking requires coverage in that patch. Observation status/status_type are opaque labels (at most 100 characters); newly supplied observed_at values require a complete date-time with a timezone (for example, `2025-01-01T00:00:00Z`). Historical parseable snapshot dates are preserved unchanged and remain readable. Missing time means unknown freshness, never now. After uncertain remote effects, or remote success followed by failed checkpointing, inspect remote state before retrying: a failed memory save never justifies repeating a remote write. Missing/ambiguous tools require disclosure, not guessed tool names or connectors.
-
-New-format retries succeed only while the last checkpoint slot retains the same key/session/original changes digest, including after non-checkpoint mutations retaining that slot. A later checkpoint overwrites the slot. All retired `changes.linear` requests reject, even exact previously accepted retries: reread current state and recover with the new interface.
-
-## Explicit schema2 upgrade
-
-This is a separately coordinated maintenance operation, **not** part of ordinary reads or installation. Identify every affected Pi/MCP/direct-core writer and in-flight hook, let active turns finish, and obtain specific permission to gracefully drain/close or restart obsolete store-using code. Schema checks fence newly opened old clients, not already-open connections writing non-owner tables. Do not interrupt active turns, replace the database inode/path, or assume BEGIN IMMEDIATE fences future stale writers. If writers cannot be identified/drained, cutover is blocked.
-
-Node26+ commands require an explicit existing target (directory or .sqlite/.db file, including an explicitly named current todo.sqlite):
+For an existing schema3/Project4 store, explicit Node26+ commands are:
 
 ```sh
-node src/core/cli/migrate-external-links.ts inspect --root ROOT
-node src/core/cli/migrate-external-links.ts apply --root ROOT --backup ABSENT_OUTSIDE_STORE_FILE --apply
-node src/core/cli/migrate-external-links.ts verify --root ROOT --backup PREIMAGE_FILE
+node src/core/cli/migrate-project-memory.ts inspect --root ROOT
+node src/core/cli/migrate-project-memory.ts apply --root ROOT --backup ABSENT_OUTSIDE_STORE_FILE --apply
+node src/core/cli/migrate-project-memory.ts verify --root ROOT --backup PREIMAGE_FILE
 ```
 
-Inspect validates exact schema2/Project3 documents and all owner statuses, references, graph, artifact pointers and FKs. Valid old URLs longer than 2000 block the entire migration and report affected IDs only; separately resolve source data, never truncate/omit/grandfather it. Apply reserves a private absent backup outside the resolved source directory, uses SQLite's WAL-consistent backup API, validates the preimage, then compares full logical fingerprints under BEGIN IMMEDIATE before atomically converting every owner. It changes only model3->4 and linear->external_links in owner values, retains application="pi-todo", and records namespaced migration provenance. Revisions, times, IDs, receipts and protected history/BLOB bytes remain unchanged. Old snapshots become tracking observations without invented dates; unlinked owners get an empty collection.
+Inspect is existing-only/read-only. Apply reserves a private absent backup, takes a WAL-consistent preimage and compares logical fingerprints under the write lock before transformation. Every source owner gets revision+1 without starting/changing status, deterministic Brief/archive IDs, exact source JSON archive, preserved topic metadata/order/pins/refs and protected knowledge/link/operation/history bytes. Ambiguous unassignable old body history is retained raw rather than guessed/deleted. No invented outcome approval. Exact current targets return already_migrated before reserving backup. Failures before commit roll back; after uncertain or postcommit failure inspect, never blindly reapply/restore. After legitimate new writes the preimage is forensic, not stale rollback. Verify preservation, reconnect supported clients and explicitly load fresh orientation.
 
-Failure before commit rolls back; keep the diagnostic preimage and inspect before retrying. Already-target apply validates and returns already_migrated without reserving a backup or rewriting anything. Verify is an immediate migration-only preservation check: later legitimate writes invalidate that comparison, not the store. Never auto-restore/reapply after a mismatch or lost response; forward repair is the default after new writes. Resume only upgraded clients after verification. Pi API2 refreshes old anchored briefs through existing handling; MCP requires client reconnect and normal context refresh. Journals, task JSON, orientation envelope2/anchor2, database identity and Pi saved tags are not migrated here. Historical documents may retain old names as evidence, never callable contracts.
+The retained older `migrate-external-links.ts inspect/apply/verify` command is frozen schema2/Project3→schema3/Project4 offline conversion with the same explicit root/backup discipline. Chain it THEN the new schema3→4 command before current readers. It is not automatic migration, replay-only compatibility or a current runtime fallback. Schema1/JSON roots and PI_TODO_PATH are not resurrected.
 
-## Folder Structure & Module Ownership
+## Module ownership
 
-```text
-src/core/
-├── projects/      # Independent projects, artifacts, prerequisites, tightening, delegation
-├── knowledge/     # Independently versioned reusable knowledge
-├── links/         # Cross-entity associations and required references
-├── discovery/     # Cross-context read-only facade (`context` list / search / read)
-└── shared/        # Infrastructure & contracts (SQLite DB, operations, paging, schemas, receipts, guidance)
-```
-
-| Folder / Module              | Responsibility                                                                                                                      |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `projects/state.ts`          | Project aggregate types, `validate()`, ID-addressed evidence/decision/question mutations, approval gates (`needsApproval`)          |
-| `projects/storage.ts`        | `configuredRoot()`, transactional project CRUD (`create`, `list`, `locate`, `mutate`, `checkpoint`) with retry digest verification  |
-| `projects/artifacts.ts`      | Immutable artifact upserts, character paging, pinned line reads (`N:16hex\|text`), atomic `body_edits`                              |
-| `projects/dependencies.ts`   | Store-wide acyclic `depends_on` DAG validation, readiness, transitive prerequisites, downstream effects                             |
-| `projects/session.ts`        | Active projection (`compact`) and one-hop `orientationBundle` / `resumeBundle` assembly                                             |
-| `projects/brief.ts`          | Pure orientation/recap Markdown rendering, verbatim explanations, residual metadata and safe literal blocks                         |
-| `projects/tightening.ts`     | Reversible visibility hiding/restoring (`consult_on_demand_*`), artifact retirement, evidence curation                              |
-| `projects/records.ts`        | Revision-pinned single-record reader (`context_project_record`)                                                                     |
-| `projects/search.ts`         | Title/goal-only project discovery ranking (`context_project search`)                                                                |
-| `projects/project-search.ts` | Project-memory literal substring search (`context_project_search`) across records & cataloged artifact bodies                       |
-| `projects/delegation.ts`     | Fixed, version-pinned read-only artifact grants (`context-artifact-read-v1`) for subprocesses                                       |
-| `knowledge/library.ts`       | Reusable knowledge library (`context_knowledge` CRUD, review, supersede, history, versioned paging)                                 |
-| `links/links.ts`             | Associations, backlinks, required `context_refs` mutations, and `validateLinkInput`                                                 |
-| `discovery/discovery.ts`     | Unified `context` facade (`list`, `search`, `read` across projects and knowledge)                                                   |
-| `shared/database.ts`         | Store path resolution (`context.sqlite` or explicit `.sqlite` file), WAL/FK/FULL setup, `withRead`, `withWrite`, `withExistingRead` |
-| `shared/operations.ts`       | Canonical digest, accepted-operation preflight/replay, and transactional approval/receipt acceptance                                |
-| `shared/retrieval.ts`        | Shared bounded paging (`textPage`, `pageResult`, `cursorPage`) and search excerpts                                                  |
-| `shared/schemas.ts`          | Shared JSON Schemas (`toolSchemas`), `mcpToolNames`, and runtime `validateSchema`                                                   |
-| `shared/receipts.ts`         | Compact receipts (`checkpointReceipt`, `tightenReceipt`, `artifactUpsertReceipt`) and database-backed link enrichment               |
-| `shared/guidance.ts`         | Host-parameterized brief guidance (`pi` vs `antigravity`/`mcp`) and shared `recapFormat`                                            |
+- `projects/state.ts`: Project5 validation, metadata/questions/outcome consent.
+- `projects/storage.ts`: transactional CRUD/checkpoint and latest-key replay.
+- `projects/documents.ts`: synchronous SQL document metadata/revision operations inside the caller connection/transaction.
+- `projects/artifacts.ts`: public document saves and existing character/line/hash editor.
+- `projects/session.ts`, `brief.ts`: shared read views/orientation and pure complete Markdown.
+- `projects/delegation.ts`: fixed exact owner/document/current-version grants, existing-only transactions; retained old bytes never satisfy a stale grant.
+- `projects/records.ts`, `project-search.ts`, `tightening.ts`: questions, bounded literal search and topic visibility.
+- `projects/dependencies.ts`: acyclic prerequisite DAG/readiness, not execution authority.
+- `knowledge/library.ts`, `links/links.ts`: independent knowledge/relationship authority and history. Knowledge origin may identify an exact historical committed composite tuple; worker grants remain current-only.
+- `discovery/discovery.ts`: shared read-only facade.
+- `shared/database.ts`, `operations.ts`, `schemas.ts`, `receipts.ts`, `guidance.ts`: infrastructure and shared tool contracts.
+- Frozen legacy codecs and explicit migration modules/CLIs: offline preservation, never ordinary runtime fallback.

@@ -1,20 +1,11 @@
 import { mutate } from "./storage.ts";
-import {
-  applyChanges,
-  rejectRetiredCurrentState,
-  validate,
-  type Changes,
-  type ContextPolicy,
-} from "./state.ts";
-
+import { rejectRetiredProject4Changes, validate, type ContextPolicy, requireId } from "./state.ts";
 export type TighteningInput = {
   reason: string;
-  consult_on_demand_decisions?: string[];
   consult_on_demand_artifacts?: string[];
-  restore_decisions?: string[];
   restore_artifacts?: string[];
   retire_artifacts?: string[];
-} & Pick<Changes, "evidence" | "references">;
+};
 export async function tighten(
   root: string,
   id: string,
@@ -22,62 +13,63 @@ export async function tighten(
   input: TighteningInput,
   signal?: AbortSignal,
 ) {
-  rejectRetiredCurrentState(input);
+  rejectRetiredProject4Changes(input);
+  if (
+    Object.keys(input).some(
+      (key) =>
+        ![
+          "reason",
+          "consult_on_demand_artifacts",
+          "restore_artifacts",
+          "retire_artifacts",
+        ].includes(key),
+    )
+  )
+    throw new Error("Invalid tightening fields");
+  if (typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 2000)
+    throw new Error("A tightening reason is required");
+  for (const values of [
+    input.consult_on_demand_artifacts,
+    input.restore_artifacts,
+    input.retire_artifacts,
+  ])
+    if (values !== undefined) {
+      if (!Array.isArray(values) || values.length > 200 || new Set(values).size !== values.length)
+        throw new Error("Expected unique artifact IDs");
+      values.forEach(requireId);
+    }
   return mutate(
     root,
     id,
     revision,
-    (todo) => {
+    (todo, item, context) => {
       const {
-        evidence,
-        references,
         retire_artifacts = [],
-        restore_decisions = [],
         restore_artifacts = [],
-        consult_on_demand_decisions = [],
         consult_on_demand_artifacts = [],
-        reason,
       } = input;
-      const changes = Object.fromEntries(
-        Object.entries({ evidence, references }).filter(([, value]) => value !== undefined),
-      );
-      const next = applyChanges(todo, changes);
-      for (const artifactId of retire_artifacts) {
-        const artifact = next.artifacts.find((a) => a.id === artifactId);
-        if (!artifact) throw new Error("Retired artifacts must be existing artifact IDs");
-        artifact.required = false;
-        artifact.lifecycle = "reference"; // Still readable on demand; never deleted.
+      for (const artifactId of [
+        ...retire_artifacts,
+        ...restore_artifacts,
+        ...consult_on_demand_artifacts,
+      ]) {
+        const document = item.documents.find((doc) => doc.id === artifactId);
+        if (!document || document.role !== "topic")
+          throw new Error("Only existing topics can be hidden, restored or retired");
+        if (retire_artifacts.includes(artifactId))
+          context.updateDocument({ ...document, required: false, lifecycle: "reference" });
       }
-      // Additive: hide lists extend the saved policy and restore lists remove from it, so partial calls never unhide earlier items.
-      const prior = todo.context_policy;
-      const merge = (
-        saved: string[] = [],
-        add: string[],
-        remove: string[],
-        records: { id: string }[],
-      ) => {
-        if (remove.some((id) => !records.some((row) => row.id === id)))
-          throw new Error("Context policy must contain unique existing record IDs");
-        return [...new Set([...saved, ...add])].filter((id) => !remove.includes(id));
-      };
       const policy: ContextPolicy = {
-        reason,
-        consult_on_demand_decisions: merge(
-          prior?.consult_on_demand_decisions,
-          consult_on_demand_decisions,
-          restore_decisions,
-          next.decisions,
-        ),
-        consult_on_demand_artifacts: merge(
-          prior?.consult_on_demand_artifacts,
-          consult_on_demand_artifacts,
-          restore_artifacts,
-          next.artifacts,
-        ),
+        reason: input.reason,
+        consult_on_demand_artifacts: [
+          ...new Set([
+            ...(todo.context_policy?.consult_on_demand_artifacts ?? []),
+            ...consult_on_demand_artifacts,
+          ]),
+        ].filter((id) => !restore_artifacts.includes(id)),
       };
-      next.context_policy = policy;
-      validate(next); // Validate IDs and required material before committing saved memory.
-      return next;
+      todo.context_policy = policy;
+      return validate(todo);
     },
     signal,
   );

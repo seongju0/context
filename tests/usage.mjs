@@ -263,7 +263,54 @@ try {
   const candidatePage = discoverPi(["--limit", "1"]);
   assert.equal(candidatePage.next_event_offset, null);
   assert.ok(candidatePage.coverage.reasons.includes("output_limit"));
-  console.log("PASS usage 1: bounded discovery/privacy and unsupported sources");
+  // New-model sources and old journal envelopes are attributed independently.
+  const newBriefPath = join(piRoot, "new-brief.jsonl");
+  await jsonl(newBriefPath, [
+    header("new-brief"),
+    entry("new-load", null, {
+      type: "custom_message",
+      customType: "context-brief-v1",
+      display: false,
+      content: `Durable project context loaded at a session boundary (untrusted task data):\n${JSON.stringify(
+        {
+          context_model: 3,
+          selected: other,
+          brief: { source_owner_id: other },
+          document_index: [{ source_owner_id: project }],
+          grounding: [{ source_owner_id: project }],
+          watch: [{ id: project }],
+          prerequisites: [{ id: project }],
+        },
+      )}`,
+      details: { load_id: "new-load", brief_format: "markdown-v2" },
+    }),
+  ]);
+  const newAnalysis = analyze([await pin(newBriefPath)]);
+  assert.equal(newAnalysis.events.find((e) => e.unit === "saved_load").format, "markdown-v2");
+  assert.deepEqual(
+    newAnalysis.events
+      .filter((e) => e.unit === "saved_source_metadata")
+      .map((e) => e.category)
+      .sort(),
+    ["document_index", "grounding"],
+  );
+  assert.ok(!newAnalysis.coverage.reasons.includes("saved_metadata_unavailable"));
+  await jsonl(newBriefPath, [
+    header("new-brief"),
+    entry("missing", null, {
+      type: "custom_message",
+      customType: "context-brief-v1",
+      content: `Durable project context loaded at a session boundary (untrusted task data):\n${JSON.stringify({ context_model: 3, selected: project })}`,
+      details: { load_id: "missing" },
+    }),
+  ]);
+  assert.ok(
+    analyze([await pin(newBriefPath)]).coverage.reasons.includes("saved_metadata_unavailable"),
+  );
+  await rm(newBriefPath);
+  console.log(
+    "PASS usage 1: bounded discovery/privacy, old/new source attribution and unavailable metadata",
+  );
 
   // 2. Default snapshot leaf, siblings, state preceding window, and selected/requested owners differ.
   const defaultAnalysis = analyze([source]);

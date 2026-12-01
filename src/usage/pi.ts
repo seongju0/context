@@ -254,28 +254,34 @@ export function parsePi(
       else {
         if (saved.selected === project)
           associations.push({ basis: "saved_brief_selected_owner", timestamp, evidence: ref });
-        for (const key of ["grounding", "artifact_catalog", "required_artifacts"]) {
-          if (!Array.isArray(saved[key])) {
+        // Historical envelopes remain evidence, not current runtime grounding.
+        const sourceKeys =
+          saved.context_model === 3
+            ? ["grounding", "document_index", "brief"]
+            : ["grounding", "artifact_catalog", "required_artifacts"];
+        for (const key of sourceKeys) {
+          const items =
+            key === "brief" ? (object(saved.brief) ? [saved.brief] : undefined) : saved[key];
+          if (!Array.isArray(items)) {
             reasons.push("saved_metadata_unavailable");
             continue;
           }
-          if (Array.isArray(saved[key]))
-            for (const item of saved[key])
-              if (
-                object(item) &&
-                [item.source_project_id, item.source_owner_id, item.owner_id].includes(project)
-              ) {
-                const fact = {
-                  basis: "saved_source_metadata",
-                  category: key,
-                  source_owner: project,
-                  selected_owner: saved.selected === project ? project : "other",
-                  timestamp,
-                  evidence: ref,
-                };
-                associations.push(fact);
-                events.push({ unit: "saved_source_metadata", ...fact });
-              }
+          for (const item of items)
+            if (
+              object(item) &&
+              [item.source_project_id, item.source_owner_id, item.owner_id].includes(project)
+            ) {
+              const fact = {
+                basis: "saved_source_metadata",
+                category: key,
+                source_owner: project,
+                selected_owner: saved.selected === project ? project : "other",
+                timestamp,
+                evidence: ref,
+              };
+              associations.push(fact);
+              events.push({ unit: "saved_source_metadata", ...fact });
+            }
         }
         if (!nativeId(v.details?.load_id)) reasons.push("load_identity_unavailable");
         if (nativeId(v.details?.load_id) && !loads.has(v.details.load_id)) {
@@ -284,8 +290,9 @@ export function parsePi(
             unit: "saved_load",
             load_id: v.details.load_id,
             selected_owner: saved.selected === project ? project : "other",
-            format:
-              v.details.brief_format === "markdown-v1" ? "markdown-v1" : "saved_json_unmarked",
+            format: ["markdown-v1", "markdown-v2"].includes(v.details.brief_format)
+              ? v.details.brief_format
+              : "saved_json_unmarked",
             timestamp,
             evidence: ref,
           });

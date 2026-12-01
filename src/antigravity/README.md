@@ -74,6 +74,12 @@ The plugin's `skills/` directory also contains [context-usage-analyze](skills/co
 
 The intact plugin checkout supplies the helper at `../../../usage/cli.ts` relative to the **physical** skill directory. Plugin skill discovery is not proof of automatic model activation; loading the skill neither starts an analysis nor grants broader transcript/content access. Existing host/plugin reload is a separate user-controlled operation.
 
+## Brief/index ownership
+
+MCP orientation context_model3 supplies one exact Markdown Brief body, one current-topic document index and direct-source Brief grounding in one hop. Detailed rules/reasons/scoped approval provenance live in owning topics, not a live decision register. Archive source is immutable/on demand and may exceed100000 characters only for exact migration preservation; editable Brief/topic bounds remain100000. Checkpoint owns metadata/questions/external_links, not findings or record writes. Existing topic/Brief updates require a strict pin in every mode; omitted metadata stays unchanged. Shared Markdown and structured values remain complete, subject to host offloading limits.
+
+No new status UI/settings are introduced. Existing cached brief cost remains a character heuristic, not billing or attention. This checkout does not activate itself: writer coordination, explicit all-project migration, reconnect and fresh orientation require separate authority. Format conversion is not semantic curation, identical initial exposure or automatic approval.
+
 ## Hook Lifecycle & Request Flow
 
 ```mermaid

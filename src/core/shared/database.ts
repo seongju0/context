@@ -1,6 +1,6 @@
 /**
- * SQLite Schema 3 / Project 4 storage boundary (WAL, foreign keys, synchronous=FULL).
- * Compatibility invariant: `application = "pi-todo"`, `context_model = "4"`, `user_version = 3`,
+ * SQLite Schema 4 / Project 5 storage boundary (WAL, foreign keys, synchronous=FULL).
+ * Compatibility invariant: `application = "pi-todo"`, `context_model = "5"`, `user_version = 4`,
  * and exact DDL strings are validated on every open — never rename or alter without a migration.
  */
 import { DatabaseSync } from "node:sqlite";
@@ -15,6 +15,14 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { validate, type Todo } from "../projects/state.ts";
+import { randomUUID } from "node:crypto";
+import {
+  documentSchema,
+  readDocuments,
+  validateDocumentCatalog,
+  insertDocument,
+  insertDocumentRevision,
+} from "../projects/documents.ts";
 import { validateGraph } from "../projects/dependencies.ts";
 import type { Located } from "../projects/storage.ts";
 
@@ -40,8 +48,8 @@ CREATE TABLE context_link_revisions(link_id TEXT REFERENCES context_links(id), r
 CREATE TABLE context_operations(session_id TEXT,key TEXT,digest TEXT NOT NULL,result TEXT NOT NULL CHECK(json_valid(result)),created_at TEXT NOT NULL,PRIMARY KEY(session_id,key));
 `;
 export const schema = `
-CREATE TABLE "owners"(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)) CHECK(json_extract(document,'$.id')=id) CHECK(json_extract(document,'$.version')=4) CHECK(json_extract(document,'$.type')='project'));
-CREATE TABLE artifact_revisions(owner_id TEXT NOT NULL REFERENCES owners(id), version TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(owner_id,version));
+CREATE TABLE "owners"(id TEXT PRIMARY KEY, document TEXT NOT NULL CHECK(json_valid(document)) CHECK(json_extract(document,'$.id')=id) CHECK(json_extract(document,'$.version')=5) CHECK(json_extract(document,'$.type')='project'));
+${documentSchema}
 CREATE TABLE retained_legacy_files(owner_id TEXT NOT NULL REFERENCES owners(id), relative_path TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(owner_id,relative_path));
 CREATE TABLE store_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ${contextSchema}`;
@@ -72,9 +80,9 @@ function objects(db: DatabaseSync): string[] {
     .map((row) => String(row.name));
 }
 export function validateDatabase(db: DatabaseSync) {
-  if (version(db) !== 3)
+  if (version(db) !== 4)
     throw new Error(
-      "Unsupported project database schema; schema2 requires explicit migrate-external-links inspect/apply; do not reset or fall back to JSON",
+      "Unsupported project database schema; use explicit migrate-external-links for schema2, then migrate-project-memory inspect/apply for schema3; do not reset or fall back to JSON",
     );
   const normalize = (sql: string) => sql.trim().replace(/\s+/g, " ");
   const expected = schema.split(";").map(normalize).filter(Boolean).sort();
@@ -90,7 +98,7 @@ export function validateDatabase(db: DatabaseSync) {
     application
   )
     throw new Error("Not a supported project database");
-  if (db.prepare("SELECT value FROM store_metadata WHERE key='context_model'").get()?.value !== "4")
+  if (db.prepare("SELECT value FROM store_metadata WHERE key='context_model'").get()?.value !== "5")
     throw new Error("Unsupported Context project model metadata");
   if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal")
     throw new Error("Unsupported project database journal mode; expected WAL");
@@ -116,8 +124,8 @@ export function initialize(db: DatabaseSync, origin: string, fingerprint?: strin
   insert.run("application", application);
   insert.run("origin", origin);
   if (fingerprint) insert.run("source_fingerprint", fingerprint);
-  insert.run("context_model", "4");
-  db.exec("PRAGMA user_version=3");
+  insert.run("context_model", "5");
+  db.exec("PRAGMA user_version=4");
 }
 function open(target: string, write: boolean): { root: string; db: DatabaseSync } {
   const { dir, fileName } = resolveStorePaths(target);
@@ -247,23 +255,33 @@ export function locator(root: string, id: string, parent?: string): string {
   if (parent) throw new Error("Parent placement is retired; use context_link associations");
   return join(root, id);
 }
-export function decodeOwner(root: string, row: Record<string, unknown>): Located {
+export function decodeOwner(db: DatabaseSync, root: string, row: Record<string, unknown>): Located {
   const document = JSON.parse(String(row.document));
-  if (document.version !== 4) throw new Error("Invalid canonical owner version");
+  if (document.version !== 5) throw new Error("Invalid canonical owner version");
   const project = validate(document);
   if (project.id !== row.id) throw new Error("Invalid canonical owner");
-  return { todo: project, parent_id: undefined, directory: locator(root, project.id) };
+  const documents = readDocuments(db, project.id);
+  validateDocumentCatalog(project.id, documents);
+  return { todo: project, documents, parent_id: undefined, directory: locator(root, project.id) };
 }
 export function readRows(db: DatabaseSync, root: string): Located[] {
   const rows = db
     .prepare("SELECT id,document FROM owners ORDER BY id")
     .all()
-    .map((row) => decodeOwner(root, row));
+    .map((row) => decodeOwner(db, root, row));
   validateGraph(rows);
   validateReferences(rows);
   return rows;
 }
 export function validateReferences(rows: Located[]) {
+  for (const row of rows) {
+    validateDocumentCatalog(row.todo.id, row.documents);
+    for (const id of row.todo.context_policy?.consult_on_demand_artifacts ?? []) {
+      const document = row.documents.find((doc) => doc.id === id);
+      if (!document || document.role !== "topic" || document.required)
+        throw new Error("Context policy requires existing non-required topics");
+    }
+  }
   for (const row of rows)
     for (const ref of row.todo.context_refs) {
       const source = rows.find(
@@ -271,8 +289,14 @@ export function validateReferences(rows: Located[]) {
           item.todo.id === (ref.kind === "artifact" ? ref.source_owner_id : ref.source_project_id),
       );
       if (!source) throw new Error(`Missing context source: ${ref.id}`);
-      if (ref.kind === "artifact" && !source.todo.artifacts.some((a) => a.id === ref.artifact_id))
-        throw new Error(`Missing source artifact: ${ref.artifact_id}`);
+      if (ref.kind === "artifact") {
+        const document = source.documents.find((document) => document.id === ref.artifact_id);
+        if (!document) throw new Error(`Missing source artifact: ${ref.artifact_id}`);
+        if (document.role !== "topic")
+          throw new Error(
+            "Artifact references require a topic; use project-grounding for a Brief; archives are read on demand",
+          );
+      }
     }
 }
 export function insertOwner(db: DatabaseSync, todo: Todo, parent?: string) {
@@ -281,17 +305,28 @@ export function insertOwner(db: DatabaseSync, todo: Todo, parent?: string) {
     todo.id,
     JSON.stringify(validate(todo)),
   );
+  const id = randomUUID();
+  const version = `artifacts/${id}-${todo.revision}.md`;
+  insertDocument(db, {
+    owner_id: todo.id,
+    id,
+    ordinal: 0,
+    role: "brief",
+    kind: null,
+    format: "markdown",
+    title: "Project brief",
+    description:
+      "Concise current understanding, uncertainty and pointers to owning topic documents",
+    lifecycle: "current",
+    required: true,
+    current_version: version,
+    applies_to: [],
+  });
+  insertDocumentRevision(db, todo.id, id, version, Buffer.from("No preserved understanding yet\n"));
 }
 export function updateOwner(db: DatabaseSync, item: Located) {
   db.prepare("UPDATE owners SET document=? WHERE id=?").run(
     JSON.stringify(validate(item.todo)),
     item.todo.id,
   );
-}
-export function artifactBytes(db: DatabaseSync, owner: string, version: string): Buffer {
-  const row = db
-    .prepare("SELECT body FROM artifact_revisions WHERE owner_id=? AND version=?")
-    .get(owner, version);
-  if (!row) throw new Error(`Missing current artifact body: ${owner}/${version}`);
-  return Buffer.from(row.body as Uint8Array);
 }

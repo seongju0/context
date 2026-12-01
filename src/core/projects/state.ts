@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   applyExternalLinks,
   validateExternalLinks,
@@ -6,58 +6,34 @@ import {
   type ExternalLink,
   type ExternalLinkChanges,
 } from "./external-links.ts";
-
 export type { ExternalLink, ExternalLinkChanges } from "./external-links.ts";
-
 export const statuses = ["todo", "in_progress", "done", "canceled"] as const;
 export type Status = (typeof statuses)[number];
-export type Decision = {
-  id: string;
-  summary: string;
-  rationale: string;
-  approval: "draft" | "approved";
-  evidence: string[];
-  supersedes?: string;
-};
 export type Question = { id: string; text: string; resolution?: string };
-export type Artifact = {
-  id: string;
-  title: string;
-  kind: string;
-  path: string;
-  description: string;
-  lifecycle: "current" | "reference" | "superseded";
-  required: boolean;
-  applies_to: string[];
+export type ContextPolicy = { consult_on_demand_artifacts: string[]; reason: string };
+export type OutcomeApproval = {
+  recorded_at_revision: number;
+  source: "user_evidence" | "native_confirmation";
+  evidence?: string;
+  session_id?: string;
 };
-export type ContextPolicy = {
-  consult_on_demand_decisions: string[];
-  consult_on_demand_artifacts: string[];
-  reason: string;
-};
-export type Evidence = { id: string; text: string };
-export type EvidenceChanges = { add?: string[]; update?: Evidence[]; remove?: string[] };
 export type Todo = {
-  version: 4;
+  version: 5;
   id: string;
   type: "project";
   title: string;
   outcome: string;
-  context_refs: ContextReference[];
-  legacy?: { type: "simple" | "project"; parent_id?: string };
   status: Status;
   revision: number;
   created_at: string;
   updated_at: string;
-  current_state: { evidence: Evidence[]; summary?: string }; // Legacy summary is read-only.
-  decisions: Decision[];
-  open_questions: Question[];
   depends_on: string[];
-  next_actions?: string[]; // Legacy actions are read-only.
-  references: string[];
-  artifacts: Artifact[];
-  context_policy?: ContextPolicy;
   external_links: ExternalLink[];
+  context_refs: ContextReference[];
+  legacy?: { type: "simple" | "project"; parent_id?: string };
+  open_questions: Question[];
+  context_policy?: ContextPolicy;
+  outcome_approval?: OutcomeApproval;
   last_checkpoint?: {
     key: string;
     digest: string;
@@ -109,11 +85,8 @@ export function referenceIdentity(ref: ContextReference): string {
     ? `grounding/${ref.source_project_id}`
     : `artifact/${ref.source_owner_id}/${ref.artifact_id}`;
 }
-export type Changes = Partial<
-  Pick<Todo, "title" | "outcome" | "status" | "depends_on" | "references">
-> & {
-  evidence?: EvidenceChanges;
-  decisions?: Array<Omit<Decision, "id"> & { id?: string }>;
+
+export type Changes = Partial<Pick<Todo, "title" | "outcome" | "status" | "depends_on">> & {
   questions?: Array<{ id?: string; text: string; resolution?: string }>;
   external_links?: ExternalLinkChanges;
   approval_evidence?: string;
@@ -141,36 +114,26 @@ function keys(value: unknown, allowed: string[]) {
   )
     throw new Error("Invalid or unknown fields");
 }
-function derivedId(...parts: Array<string | number>): string {
-  const hex = createHash("sha256").update(parts.join(":")).digest("hex").slice(0, 32);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-export function evidenceId(projectId: string, baseRevision: number, addOrdinal: number): string {
-  return derivedId(projectId, "evidence", baseRevision, addOrdinal);
-}
-export function rejectRetiredCurrentState(input: unknown) {
-  if (input && typeof input === "object" && Object.hasOwn(input, "current_state"))
+export function rejectRetiredProject4Changes(input: unknown) {
+  if (
+    input &&
+    typeof input === "object" &&
+    [
+      "current_state",
+      "evidence",
+      "decisions",
+      "references",
+      "consult_on_demand_decisions",
+      "restore_decisions",
+    ].some((key) => Object.hasOwn(input, key))
+  )
     throw new Error(
-      "current_state whole-list writes are retired and never applied; use evidence {add, update:[{id,text}], remove:[id]} with IDs from context_project get.",
+      "Project4 findings, decisions and references are retired; read and update the Brief or owning topic with context_project_artifact. Read the source archive for historical provenance; use questions for unresolved approval needs.",
     );
-}
-function validateEvidence(rows: unknown): asserts rows is Evidence[] {
-  if (!Array.isArray(rows)) throw new Error("Expected evidence records");
-  if (rows.length > 30)
-    throw new Error(
-      `Evidence holds at most 30 records; this change leaves ${rows.length}. Update an existing changed finding by ID instead of adding a correction (record count unchanged); if new understanding needs room, remove or consolidate entries by ID in the same change.`,
-    );
-  for (const row of rows) {
-    keys(row, ["id", "text"]);
-    requireId(row.id);
-    text(row.text);
-  }
-  if (new Set(rows.map((row) => row.id)).size !== rows.length)
-    throw new Error("Duplicate evidence IDs");
 }
 export function validate(source: Todo): Todo {
-  if (source.version !== 4)
-    throw new Error("Unsupported project model; historical inputs are retired");
+  if (source.version !== 5)
+    throw new Error("Unsupported project model; use explicit migrate-project-memory inspect/apply");
   requireId(source.id);
   const todo = source;
   keys(todo, [
@@ -183,18 +146,14 @@ export function validate(source: Todo): Todo {
     "revision",
     "created_at",
     "updated_at",
-    "current_state",
-    "decisions",
-    "open_questions",
     "depends_on",
-    "next_actions",
-    "references",
-    "artifacts",
-    "context_policy",
     "external_links",
-    "last_checkpoint",
     "context_refs",
     "legacy",
+    "open_questions",
+    "context_policy",
+    "outcome_approval",
+    "last_checkpoint",
   ]);
   if (todo.type !== "project" || !statuses.includes(todo.status))
     throw new Error("Invalid todo type/status");
@@ -224,97 +183,48 @@ export function validate(source: Todo): Todo {
   for (const value of [todo.created_at, todo.updated_at])
     if (typeof value !== "string" || !Number.isFinite(Date.parse(value)))
       throw new Error("Invalid timestamp");
-  keys(todo.current_state, ["summary", "evidence"]);
-  if (todo.current_state.summary !== undefined) text(todo.current_state.summary, 3000, true);
-  validateEvidence(todo.current_state.evidence);
-  if (todo.next_actions !== undefined) strings(todo.next_actions);
-  strings(todo.references);
+
   strings(todo.depends_on, 100);
   todo.depends_on.forEach(requireId);
   if (new Set(todo.depends_on).size !== todo.depends_on.length)
     throw new Error("Duplicate dependencies");
-  if (
-    !Array.isArray(todo.decisions) ||
-    todo.decisions.length > 80 ||
-    !Array.isArray(todo.open_questions) ||
-    todo.open_questions.length > 80 ||
-    !Array.isArray(todo.artifacts) ||
-    todo.artifacts.length > 200
-  )
+  if (!Array.isArray(todo.open_questions) || todo.open_questions.length > 80)
     throw new Error("Context list limit exceeded");
-  const unique = (rows: { id: string }[]) => {
-    if (new Set(rows.map((row) => row.id)).size !== rows.length)
-      throw new Error("Duplicate record IDs");
-  };
-  for (const d of todo.decisions) {
-    keys(d, ["id", "summary", "rationale", "approval", "evidence", "supersedes"]);
-    requireId(d.id);
-    text(d.summary);
-    text(d.rationale);
-    strings(d.evidence);
-    if (!["draft", "approved"].includes(d.approval)) throw new Error("Invalid approval");
-    if (d.supersedes !== undefined) {
-      requireId(d.supersedes);
-      if (d.supersedes === d.id || !todo.decisions.some((row) => row.id === d.supersedes))
-        throw new Error("Superseded decision must exist");
-    }
-  }
   for (const q of todo.open_questions) {
     keys(q, ["id", "text", "resolution"]);
     requireId(q.id);
     text(q.text);
     if (q.resolution !== undefined) text(q.resolution);
   }
-  for (const a of todo.artifacts) {
-    keys(a, ["id", "title", "kind", "path", "description", "lifecycle", "required", "applies_to"]);
-    requireId(a.id);
-    text(a.title, 300);
-    text(a.kind, 60);
-    text(a.description, 1000);
-    if (
-      !artifactPathPattern.test(a.path) ||
-      !["current", "reference", "superseded"].includes(a.lifecycle) ||
-      typeof a.required !== "boolean"
-    )
-      throw new Error("Invalid artifact metadata");
-    strings(a.applies_to, 100);
-    a.applies_to.forEach(requireId);
-    if (a.lifecycle !== "current" && a.required)
-      throw new Error("Only current artifacts can be required");
-  }
-  unique(todo.decisions);
-  unique(todo.open_questions);
-  unique(todo.artifacts);
+  if (new Set(todo.open_questions.map((q) => q.id)).size !== todo.open_questions.length)
+    throw new Error("Duplicate record IDs");
   if (todo.context_policy) {
-    const policy = todo.context_policy;
-    keys(policy, ["consult_on_demand_decisions", "consult_on_demand_artifacts", "reason"]);
-    text(policy.reason);
-    for (const [ids, records, max] of [
-      [policy.consult_on_demand_decisions, todo.decisions, 80],
-      [policy.consult_on_demand_artifacts, todo.artifacts, 200],
-    ] as const) {
-      strings(ids, max);
-      ids.forEach(requireId);
-      if (
-        new Set(ids).size !== ids.length ||
-        ids.some((id) => !records.some((row) => row.id === id))
-      )
-        throw new Error("Context policy must contain unique existing record IDs");
-    }
-    if (todo.artifacts.some((a) => a.required && policy.consult_on_demand_artifacts.includes(a.id)))
-      throw new Error("Required artifacts cannot be made consult-on-demand");
+    keys(todo.context_policy, ["consult_on_demand_artifacts", "reason"]);
+    text(todo.context_policy.reason);
+    strings(todo.context_policy.consult_on_demand_artifacts, 200);
+    todo.context_policy.consult_on_demand_artifacts.forEach(requireId);
+    if (
+      new Set(todo.context_policy.consult_on_demand_artifacts).size !==
+      todo.context_policy.consult_on_demand_artifacts.length
+    )
+      throw new Error("Duplicate context policy IDs");
   }
-  // Supersession is a chain, not a cycle or competing replacements.
-  const replaced = todo.decisions.flatMap((d) => (d.supersedes ? [d.supersedes] : []));
-  if (new Set(replaced).size !== replaced.length) throw new Error("Decision already superseded");
-  for (const d of todo.decisions) {
-    const seen = new Set<string>();
-    let cursor: Decision | undefined = d;
-    while (cursor) {
-      if (seen.has(cursor.id)) throw new Error("Decision supersession cycle");
-      seen.add(cursor.id);
-      cursor = todo.decisions.find((row) => row.id === cursor?.supersedes);
-    }
+  if (todo.outcome_approval) {
+    const approval = todo.outcome_approval;
+    keys(approval, ["recorded_at_revision", "source", "evidence", "session_id"]);
+    if (
+      !Number.isSafeInteger(approval.recorded_at_revision) ||
+      approval.recorded_at_revision < 1 ||
+      approval.recorded_at_revision > todo.revision
+    )
+      throw new Error("Invalid outcome approval revision");
+    if (approval.source === "user_evidence") {
+      text(approval.evidence, 1000);
+      if (approval.session_id !== undefined) throw new Error("Invalid outcome approval source");
+    } else if (approval.source === "native_confirmation") {
+      text(approval.session_id, 200);
+      if (approval.evidence !== undefined) throw new Error("Invalid outcome approval source");
+    } else throw new Error("Invalid outcome approval source");
   }
   validateExternalLinks(todo.external_links);
   if (todo.last_checkpoint) {
@@ -333,40 +243,45 @@ export function validate(source: Todo): Todo {
   }
   return todo;
 }
+
 export function createTodo(type: "simple" | "project", title: string, outcome: string): Todo {
   if (!["simple", "project"].includes(type)) throw new Error("Invalid project type");
   const now = new Date().toISOString();
   return validate({
-    version: 4,
-    external_links: [],
+    version: 5,
     id: randomUUID(),
     type: "project",
-    context_refs: [],
     title,
     outcome,
     status: "todo",
     revision: 1,
     created_at: now,
     updated_at: now,
-    current_state: { evidence: [] },
-    decisions: [],
-    open_questions: [],
     depends_on: [],
-    references: [],
-    artifacts: [],
+    external_links: [],
+    context_refs: [],
+    open_questions: [],
   });
 }
-export function applyChanges(todo: Todo, changes: Changes): Todo {
+export function needsApproval(todo: Todo, changes: Changes): boolean {
+  return (
+    changes.outcome !== undefined &&
+    changes.outcome !== todo.outcome &&
+    !changes.approval_evidence?.trim()
+  );
+}
+export type OutcomeConsent =
+  | { source: "user_evidence"; evidence: string }
+  | { source: "native_confirmation"; session_id: string };
+/** Preview is pure and may omit consent. Only checkpoint authorizes persisted outcome changes. */
+export function applyChanges(todo: Todo, changes: Changes, consent?: OutcomeConsent): Todo {
   rejectRetiredLinear(changes);
-  rejectRetiredCurrentState(changes);
+  rejectRetiredProject4Changes(changes);
   keys(changes, [
     "title",
     "outcome",
     "status",
-    "evidence",
     "depends_on",
-    "references",
-    "decisions",
     "questions",
     "external_links",
     "approval_evidence",
@@ -374,44 +289,13 @@ export function applyChanges(todo: Todo, changes: Changes): Todo {
   if (changes.approval_evidence !== undefined) text(changes.approval_evidence, 1000);
   if (changes.status !== undefined && !statuses.includes(changes.status))
     throw new Error("Invalid status; waiting is derived from depends_on");
+  if (
+    changes.questions !== undefined &&
+    (!Array.isArray(changes.questions) || changes.questions.length > 80)
+  )
+    throw new Error("Expected at most 80 questions");
   const next = structuredClone(todo);
-  if (changes.evidence !== undefined) {
-    const edit = changes.evidence;
-    keys(edit, ["add", "update", "remove"]);
-    if (edit.add !== undefined) strings(edit.add);
-    if (edit.remove !== undefined) {
-      strings(edit.remove);
-      edit.remove.forEach(requireId);
-    }
-    if (edit.update !== undefined) {
-      if (!Array.isArray(edit.update) || edit.update.length > 30)
-        throw new Error("Expected at most 30 evidence updates");
-      for (const row of edit.update) {
-        keys(row, ["id", "text"]);
-        requireId(row.id);
-        text(row.text);
-      }
-    }
-    const targets = [...(edit.update ?? []).map((row) => row.id), ...(edit.remove ?? [])];
-    if (new Set(targets).size !== targets.length)
-      throw new Error("Each evidence ID may be updated or removed once per change.");
-    for (const id of targets)
-      if (!todo.current_state.evidence.some((row) => row.id === id))
-        throw new Error(`Evidence ID not found at this revision: ${id}; read the project again.`);
-    next.current_state.evidence = next.current_state.evidence
-      .filter((row) => !edit.remove?.includes(row.id))
-      .map((row) => ({
-        ...row,
-        text: edit.update?.find((patch) => patch.id === row.id)?.text ?? row.text,
-      }));
-    next.current_state.evidence.push(
-      ...(edit.add ?? []).map((text, ordinal) => ({
-        id: evidenceId(todo.id, todo.revision, ordinal),
-        text,
-      })),
-    );
-  }
-  for (const key of ["title", "outcome", "status", "depends_on", "references"] as const)
+  for (const key of ["title", "outcome", "status", "depends_on"] as const)
     if (changes[key] !== undefined) (next as any)[key] = structuredClone(changes[key]);
   if (changes.external_links !== undefined)
     next.external_links = applyExternalLinks(
@@ -420,69 +304,20 @@ export function applyChanges(todo: Todo, changes: Changes): Todo {
       todo.id,
       todo.revision,
     );
-  for (const patch of changes.decisions ?? []) {
-    const id = patch.id ?? randomUUID();
-    const index = next.decisions.findIndex((row) => row.id === id);
-    if (patch.id && index < 0) throw new Error("Decision ID does not exist; omit id to create");
-    const evidence = [...patch.evidence];
-    const receipt = changes.approval_evidence
-      ? `User approval: ${changes.approval_evidence}`
-      : undefined;
-    if (receipt && !evidence.includes(receipt)) evidence.push(receipt);
-    const decision = { ...patch, id, evidence };
-    // Inherit only the optional link; required fields must still validate as replacements.
-    if (decision.supersedes === undefined && next.decisions[index]?.supersedes !== undefined)
-      decision.supersedes = next.decisions[index].supersedes;
-    if (index < 0) next.decisions.push(decision);
-    else next.decisions[index] = decision;
-    if (next.context_policy)
-      next.context_policy.consult_on_demand_decisions =
-        next.context_policy.consult_on_demand_decisions.filter((hidden) => hidden !== id);
-  }
   for (const patch of changes.questions ?? []) {
+    keys(patch, ["id", "text", "resolution"]);
     const id = patch.id ?? randomUUID();
-    const index = next.open_questions.findIndex((row) => row.id === id);
+    const index = next.open_questions.findIndex((q) => q.id === id);
     if (patch.id && index < 0) throw new Error("Question ID does not exist; omit id to create");
     const question = { ...next.open_questions[index], ...patch, id };
     if (index < 0) next.open_questions.push(question);
     else next.open_questions[index] = question;
   }
-  if (changes.approval_evidence) {
-    const receipt = `User approval: ${changes.approval_evidence}`;
-    if (
-      changes.outcome !== undefined &&
-      changes.outcome !== todo.outcome &&
-      !next.current_state.evidence.some((row) => row.text === receipt)
-    ) {
-      if (next.current_state.evidence.length >= 30)
-        throw new Error(
-          `Evidence holds at most 30 records; automatic outcome-approval provenance consumes one record even with no evidence additions, leaving ${next.current_state.evidence.length + 1}. Consolidate evidence or explicitly remove a chosen existing ID in the same change to make room for the approval receipt.`,
-        );
-      next.current_state.evidence.push({
-        id: derivedId(todo.id, "approval-receipt", todo.revision),
-        text: receipt,
-      });
-    }
-  }
-  return validate(next);
-}
-export function needsApproval(todo: Todo, changes: Changes): boolean {
-  // Cite an explicit approval already given rather than asking for a second approval to save it.
-  if (changes.approval_evidence?.trim()) return false;
-  return (
-    (changes.outcome !== undefined && changes.outcome !== todo.outcome) ||
-    (changes.decisions ?? []).some((d) => {
-      const existing = todo.decisions.find((row) => row.id === d.id);
-      const superseded = todo.decisions.find(
-        (row) => row.id === (d.supersedes ?? existing?.supersedes),
-      );
-      const priorTarget = todo.decisions.find((row) => row.id === existing?.supersedes);
-      return (
-        d.approval === "approved" ||
-        existing?.approval === "approved" ||
-        superseded?.approval === "approved" ||
-        priorTarget?.approval === "approved"
-      );
-    })
-  );
+  const changedOutcome = next.outcome !== todo.outcome;
+  if (changedOutcome) delete next.outcome_approval;
+  validate(next);
+  // Preview keeps the base revision. Checkpoint validates this stamp after advancing the owner.
+  if (changedOutcome && consent)
+    next.outcome_approval = { ...consent, recorded_at_revision: todo.revision + 1 };
+  return next;
 }

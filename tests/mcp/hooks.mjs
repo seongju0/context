@@ -89,7 +89,7 @@ try {
     store,
     created.todo.id,
     1,
-    { evidence: { add: ["External change from another session"] } },
+    { questions: [{ text: "External change from another session?" }] },
     "ext-1",
     "other-session",
   );

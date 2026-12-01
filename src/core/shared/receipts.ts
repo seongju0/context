@@ -5,7 +5,7 @@
 import { externalLinkId } from "../projects/external-links.ts";
 import { withRead } from "./database.ts";
 import { projectLinks, projectLinkSummary } from "../links/links.ts";
-import { evidenceId, type Changes, type Todo } from "../projects/state.ts";
+import type { Changes, Todo } from "../projects/state.ts";
 import type { Located } from "../projects/storage.ts";
 import type { TighteningInput } from "../projects/tightening.ts";
 
@@ -26,118 +26,79 @@ export function checkpointReceipt<
     updated_parent?: unknown;
   },
 >(id: string, beforeTodo: Todo, updated: T, changes: Changes) {
-  const createdDecisions = changes.decisions?.filter((row) => !row.id).length ?? 0;
-  const createdQuestions = changes.questions?.filter((row) => !row.id).length ?? 0;
-  const decisionIds = createdDecisions
-    ? updated.todo.decisions.slice(-createdDecisions).map((row) => row.id)
-    : [];
+  const base = updated.todo.last_checkpoint?.base_revision;
+  const createdQuestions = changes.questions?.filter((question) => !question.id).length ?? 0;
   const questionIds = createdQuestions
-    ? updated.todo.open_questions.slice(-createdQuestions).map((row) => row.id)
+    ? updated.todo.open_questions.slice(-createdQuestions).map((question) => question.id)
     : [];
+  const linkIds =
+    base === undefined
+      ? []
+      : (changes.external_links?.add ?? []).map((_, ordinal) => externalLinkId(id, base, ordinal));
+  const ids = {
+    ...(questionIds.length ? { question_ids: questionIds } : {}),
+    ...(linkIds.length ? { external_link_ids: linkIds } : {}),
+  };
   const changedDependencies =
     updated.todo.status !== beforeTodo.status ||
     JSON.stringify(updated.todo.depends_on) !== JSON.stringify(beforeTodo.depends_on);
-  const baseRevision = updated.todo.last_checkpoint?.base_revision;
-  const evidenceIds =
-    baseRevision === undefined
-      ? []
-      : (changes.evidence?.add ?? []).map((_, ordinal) => evidenceId(id, baseRevision, ordinal));
-  const externalLinkIds =
-    baseRevision === undefined
-      ? []
-      : (changes.external_links?.add ?? []).map((_, ordinal) =>
-          externalLinkId(id, baseRevision, ordinal),
-        );
-  const evidenceReceipt = {
-    ...(evidenceIds.length ? { evidence_ids: evidenceIds } : {}),
-    ...(externalLinkIds.length ? { external_link_ids: externalLinkIds } : {}),
+  return {
+    full: { ...updated, ...ids },
+    display: {
+      saved: true,
+      revision: updated.todo.revision,
+      ...ids,
+      ...(updated.todo.status !== beforeTodo.status ? { status: updated.todo.status } : {}),
+      ...(changedDependencies &&
+      (updated.todo.depends_on.length ||
+        updated.affected_dependents.length ||
+        changes.depends_on !== undefined)
+        ? { dependency: updated.dependency, affected_dependents: updated.affected_dependents }
+        : {}),
+    },
   };
-  const full = { ...updated, ...evidenceReceipt };
-  const display = {
-    saved: true,
-    revision: updated.todo.revision,
-    ...evidenceReceipt,
-    ...(decisionIds.length ? { decision_ids: decisionIds } : {}),
-    ...(questionIds.length ? { question_ids: questionIds } : {}),
-    ...(updated.todo.status !== beforeTodo.status ? { status: updated.todo.status } : {}),
-    ...(updated.updated_parent ? { updated_parent: updated.updated_parent } : {}),
-    ...(changedDependencies &&
-    (updated.todo.depends_on.length ||
-      updated.affected_dependents.length ||
-      changes.depends_on !== undefined)
-      ? { dependency: updated.dependency, affected_dependents: updated.affected_dependents }
-      : {}),
-  };
-  return { full, display };
 }
-
 export function tightenReceipt<T extends Located & { dependency: unknown }>(
   id: string,
-  expectedRevision: number,
+  _expectedRevision: number,
   updated: T,
-  input: TighteningInput,
+  _input: TighteningInput,
 ) {
-  const evidenceIds = (input.evidence?.add ?? []).map((_, ordinal) =>
-    evidenceId(id, expectedRevision, ordinal),
-  );
   return {
     id,
     revision: updated.todo.revision,
-    ...(evidenceIds.length ? { evidence_ids: evidenceIds } : {}),
     context_policy: updated.todo.context_policy,
     dependency: updated.dependency,
     context_refreshed: false,
   };
 }
-
 export function validateArtifactUpsertParams(params: Record<string, any>): void {
-  if (params.start_line !== undefined || params.end_line !== undefined) {
-    throw new Error("Line read fields are not valid on upsert");
-  }
-  if (
-    params.revision === undefined ||
-    !params.title ||
-    !params.kind ||
-    !params.description ||
-    !params.lifecycle ||
-    params.required === undefined ||
-    !params.applies_to
-  ) {
-    const missing = Object.entries({
-      revision: params.revision === undefined,
-      title: !params.title,
-      kind: !params.kind,
-      description: !params.description,
-      lifecycle: !params.lifecycle,
-      required: params.required === undefined,
-      applies_to: !params.applies_to,
-    })
-      .filter(([, absent]) => absent)
-      .map(([field]) => field);
-    throw new Error(`upsert requires complete catalog metadata; missing: ${missing.join(", ")}`);
-  }
+  if (["start_line", "end_line", "offset", "limit"].some((key) => params[key] !== undefined))
+    throw new Error("Read fields are not valid on upsert");
+  if (params.body !== undefined && params.body_edits !== undefined)
+    throw new Error("body and body_edits cannot be combined");
+  const required = params.artifact_id
+    ? ["revision", "expected_version"]
+    : ["revision", "title", "kind", "description", "lifecycle", "required", "body"];
+  const missing = required.filter((field) => params[field] === undefined);
+  if (missing.length) throw new Error("upsert missing required fields: " + missing.join(", "));
+  if (!params.artifact_id && params.body_edits !== undefined)
+    throw new Error("body_edits requires an existing artifact_id");
 }
-
-export function artifactUpsertReceipt<T extends Located & { updated_parent?: unknown }>(
+export function artifactUpsertReceipt<T extends Located & { artifact_id: string }>(
   params: Record<string, any>,
   updated: T,
   beforeTodo?: Todo,
 ) {
-  const artifact = params.artifact_id
-    ? updated.todo.artifacts.find((row) => row.id === params.artifact_id)!
-    : updated.todo.artifacts.at(-1)!;
+  const document = updated.documents.find((row) => row.id === updated.artifact_id);
+  if (!document) throw new Error("Updated artifact is missing from the committed catalog");
   return {
     saved: true,
     revision: updated.todo.revision,
-    ...(!params.artifact_id ? { artifact_id: artifact.id } : {}),
-    ...(params.body !== undefined || params.body_edits !== undefined
-      ? { path: artifact.path }
-      : {}),
-    ...(beforeTodo &&
-    updated.todo.status === "in_progress" &&
-    (beforeTodo.revision !== params.revision || beforeTodo.status === "todo")
+    artifact_id: updated.artifact_id,
+    version: document.current_version,
+    ...(beforeTodo && beforeTodo.status !== updated.todo.status
       ? { status: updated.todo.status }
       : {}),
-    ...(updated.updated_parent ? { updated_parent: updated.updated_parent } : {}),
   };
 }
