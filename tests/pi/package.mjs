@@ -85,6 +85,40 @@ try {
     projectTool.description.includes(projectSetupGuidance),
     "setup guidance is exposed before attachment",
   );
+  for (const [name, reminders] of [
+    [
+      "context_project",
+      [
+        "read requires selector, not id",
+        "update requires id/revision/key/changes",
+        "read_question requires id/expected_revision/record_id on every page",
+      ],
+    ],
+    [
+      "context_session",
+      [
+        "attach uses selector",
+        "status/refresh/detach accept action only",
+        "acknowledge requires explicit id/reason/explanation",
+        "id must name the attached project",
+      ],
+    ],
+    [
+      "context_document",
+      [
+        "read uses id/artifact_id",
+        "save requires id AND revision even on creation",
+        "existing updates also require artifact_id/current expected_version",
+        "saved/revision/artifact_id/version",
+        "revision is the owner revision for a next save",
+        "version is an opaque document pin",
+        "does not clear reconciliation",
+      ],
+    ],
+  ]) {
+    const description = extension.tools.get(name).definition.description;
+    for (const reminder of reminders) assert.ok(description.includes(reminder), reminder);
+  }
   assert.equal(projectTool.promptSnippet, projectSetupGuidance);
   assert.deepEqual([...extension.commands.keys()].sort(), ["context"]);
   assert.equal(extension.tools.has("task"), false, "session tasks must be decoupled from context");

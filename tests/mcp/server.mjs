@@ -60,6 +60,40 @@ try {
     descriptions.get("context_project").includes(projectSetupGuidance),
     "MCP exposes setup guidance before attachment",
   );
+  for (const [name, reminders] of [
+    [
+      "context_project",
+      [
+        "read requires selector, not id",
+        "update requires id/revision/key/changes",
+        "read_question requires id/expected_revision/record_id on every page",
+      ],
+    ],
+    [
+      "context_session",
+      [
+        "attach uses selector",
+        "status/refresh/detach accept action only",
+        "acknowledge requires explicit id/reason/explanation",
+        "id must name the attached project",
+      ],
+    ],
+    [
+      "context_document",
+      [
+        "read uses id/artifact_id",
+        "save requires id AND revision even on creation",
+        "existing updates also require artifact_id/current expected_version",
+        "saved/revision/artifact_id/version",
+        "revision is the owner revision for a next save",
+        "version is an opaque document pin",
+        "does not clear reconciliation",
+      ],
+    ],
+  ]) {
+    for (const reminder of reminders)
+      assert.ok(descriptions.get(name).includes(reminder), reminder);
+  }
   const contracts = [
     [
       "context_search",
@@ -202,6 +236,59 @@ try {
 
   const badAck = await call("context_session", { action: "acknowledge", id: projectId });
   assert.equal(badAck.isError, true);
+  const missingOwnerAck = await call("context_session", {
+    action: "acknowledge",
+    reason: "no_change",
+    explanation: "Inspected only; owner must not be inferred",
+  });
+  assert.equal(missingOwnerAck.isError, true);
+  assert.match(
+    missingOwnerAck.content[0].text,
+    /^input\.id is required context_session action=acknowledge: required fields: action, id, reason, explanation; allowed fields: action, id, reason, explanation\. Remove fields not allowed for this action\./,
+  );
+  for (const [tool, args, diagnostic] of [
+    [
+      "context_project",
+      { action: "read", id: projectId },
+      /^input\.selector is required context_project action=read: required fields: action, selector; allowed fields: action, selector, view\. Remove fields not allowed for this action\./,
+    ],
+    [
+      "context_project",
+      { action: "read", id: projectId, selector: projectId },
+      /^Unknown field: input\.id context_project action=read: required fields: action, selector; allowed fields: action, selector, view\. Remove fields not allowed for this action\./,
+    ],
+    [
+      "context_session",
+      { action: "refresh", selector: projectId },
+      /^Unknown field: input\.selector context_session action=refresh: accepts only action\. Remove fields not allowed for this action\./,
+    ],
+    [
+      "context_document",
+      { action: "save", id: projectId },
+      /^input\.revision is required context_document action=save: required fields: action, id, revision; allowed fields: .*\. Remove fields not allowed for this action\./,
+    ],
+  ]) {
+    const rejected = await call(tool, args);
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, diagnostic);
+  }
+  for (const args of [
+    {},
+    { action: "invalid" },
+    { action: "read", selector: 42 },
+    { action: "list", unexpected: true },
+  ]) {
+    const rejected = await call("context_project", args);
+    assert.equal(rejected.isError, true);
+    assert.doesNotMatch(rejected.content[0].text, /TypeError|undefined/);
+  }
+  const afterShapeErrors = await call("context_project", { action: "read", selector: projectId });
+  assert.equal(afterShapeErrors.structuredContent.todo.revision, 1);
+  assert.equal(
+    (await call("context_session", { action: "status" })).structuredContent.selected.id,
+    projectId,
+  );
+  assert.equal((await call("context_session", { action: "refresh" })).isError, undefined);
   const badNumericSessionAck = await call("context_session", {
     action: "acknowledge",
     id: projectId,
@@ -292,9 +379,15 @@ try {
     body: "Line one\nLine two\n",
   });
   assert.equal(art.isError, undefined);
-  const artifactId = art.structuredContent.artifact_id;
-  const version = art.structuredContent.documents.find((d) => d.id === artifactId).current_version;
-  assert.deepEqual(JSON.parse(art.content[0].text), {
+  const savedReceipt = JSON.parse(art.content[0].text);
+  const artifactId = savedReceipt.artifact_id;
+  const version = savedReceipt.version;
+  assert.equal(artifactId, art.structuredContent.artifact_id);
+  assert.equal(
+    version,
+    art.structuredContent.documents.find((d) => d.id === artifactId).current_version,
+  );
+  assert.deepEqual(savedReceipt, {
     saved: true,
     revision: 3,
     artifact_id: artifactId,
@@ -318,7 +411,7 @@ try {
   const editedArt = await call("context_document", {
     action: "save",
     id: projectId,
-    revision: 3,
+    revision: savedReceipt.revision,
     artifact_id: artifactId,
     expected_version: version,
     title: "MCP Design",
@@ -333,6 +426,12 @@ try {
   const editedVersion = editedArt.structuredContent.documents.find(
     (d) => d.id === artifactId,
   ).current_version;
+  assert.deepEqual(JSON.parse(editedArt.content[0].text), {
+    saved: true,
+    revision: savedReceipt.revision + 1,
+    artifact_id: artifactId,
+    version: editedVersion,
+  });
   const readEdited = await call("context_document", {
     action: "read",
     id: projectId,

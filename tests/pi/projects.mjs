@@ -1160,6 +1160,18 @@ try {
   const blank = await instance();
   assert.equal((await blank.emit("context", { messages: [] }))[0].messages.length, 0);
   const beforeSearchErrors = await list(root);
+  const beforeShapeWarnings = [...blank.warnings];
+  blank.confirmations.push(true); // Any unexpected confirmation would consume this.
+  for (const args of [
+    {},
+    { action: "invalid" },
+    { action: "read", selector: {} },
+    { action: "list", unexpected: true },
+  ])
+    await assert.rejects(blank.call("context_project", args), (error) => {
+      assert.ok(error instanceof Error && !(error instanceof TypeError));
+      return true;
+    });
   await assert.rejects(blank.call("context_project", { action: "search" }), /query.*required/);
   await assert.rejects(
     blank.call("context_project", { action: "search", query: " --!? " }),
@@ -1184,8 +1196,38 @@ try {
   );
   await assert.rejects(
     blank.call("context_project", { action: "read", view: "active", id: child.todo.id }),
-    /selector.*required|Unknown field/i,
+    {
+      message:
+        /^input\.selector is required context_project action=read: required fields: action, selector; allowed fields: action, selector, view\. Remove fields not allowed for this action\./,
+    },
   );
+  await assert.rejects(
+    blank.call("context_project", { action: "read", id: child.todo.id, selector: child.todo.id }),
+    {
+      message:
+        /^Unknown field: input\.id context_project action=read: required fields: action, selector; allowed fields: action, selector, view\. Remove fields not allowed for this action\./,
+    },
+  );
+  await assert.rejects(
+    blank.call("context_session", { action: "refresh", selector: child.todo.id }),
+    {
+      message:
+        /^Unknown field: input\.selector context_session action=refresh: accepts only action\. Remove fields not allowed for this action\./,
+    },
+  );
+  await assert.rejects(
+    blank.call("context_session", {
+      action: "acknowledge",
+      reason: "no_change",
+      explanation: "Inspected only",
+    }),
+    {
+      message:
+        /^input\.id is required context_session action=acknowledge: required fields: action, id, reason, explanation; allowed fields: action, id, reason, explanation\. Remove fields not allowed for this action\./,
+    },
+  );
+  assert.equal((await blank.call("context_session", { action: "status" })).selected, null);
+  await assert.rejects(blank.call("context_session", { action: "refresh" }), /No project attached/);
   await assert.rejects(
     blank.call("context_project", {
       action: "read",
@@ -1214,8 +1256,14 @@ try {
       ...metadata,
       applies_to: undefined,
     }),
-    /revision.*required/,
+    {
+      message:
+        /^input\.revision is required context_document action=save: required fields: action, id, revision; allowed fields: action, id, revision, artifact_id, title, kind, description, lifecycle, required, applies_to, body, body_edits, expected_version\. Remove fields not allowed for this action\./,
+    },
   );
+  assert.deepEqual(blank.warnings, beforeShapeWarnings, "shape failures send no UI notifications");
+  assert.deepEqual(blank.confirmations, [true], "shape failures request no confirmation");
+  blank.confirmations.pop();
   assert.equal(
     (
       await blank.call("context_project", {

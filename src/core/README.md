@@ -50,9 +50,39 @@ Descriptors are source-qualified: `{source_owner_id,artifact_id,role,kind,format
 - Compact save receipt is flat `{saved:true,revision,artifact_id,version,status?}`; full structured output retains refreshed SQL metadata. saveArtifact returns the affected ID directly, never inferred by list order.
 - After uncertain writes inspect current catalog/body before retrying. No automatic rebase, multi-document atomicity or guaranteed undo.
 
+### Chaining confirmed document saves
+
+For two already-read fictional documents A and B under one owner, carry the returned **owner revision** forward while keeping each document's **own opaque pin**. This is caller pseudocode, not a batching API:
+
+```text
+catalog = context_project(read, selector=owner)
+R = catalog.todo.revision
+A, B = select the matching document descriptors from catalog.documents
+pinA, pinB = A.version, B.version
+read A and B at pinA/pinB, covering the rule and relevant qualifiers
+read consequential source lines at those pins to obtain A's and B's hash anchors
+receiptA = compact JSON from context_document(
+  save, id=owner, revision=R, artifact_id=A.artifact_id, expected_version=pinA,
+  body_edits=A's anchored changes)
+require receiptA.saved; R1 = receiptA.revision
+receiptB = compact JSON from context_document(
+  save, id=owner, revision=R1, artifact_id=B.artifact_id, expected_version=pinB,
+  body_edits=B's own anchored changes)
+require receiptB.saved
+read back consequential changed excerpts of A/B at their returned/current pins
+```
+
+Ordinary clients consume the compact JSON receipt; Pi codemode callers can instead use the existing full result's `todo.revision` and the matching document's catalog `current_version`. Not every programmatic tool result is the compact JSON object. Never substitute A's returned version for B's pin or decode opaque version filenames into revisions.
+
+An immediate returned revision can replace a redundant owner read only when the caller already has the needed current source/pins and knows of no intervening drift or uncertain effect. Separate saves are not a transaction: B can reject after A succeeds. Preserve A's success; on drift or uncertain effects inspect the current catalog and relevant bodies before deciding or retrying. Never blindly replay a save or assume automatic rebase/undo. A positive receipt proves persistence, not correct semantic targeting.
+
+Read back consequential changed excerpts before handoff, keeping needed scope, negation and approval qualifiers visible locally. This requires neither a saved-body echo nor a whole-store scan or full document reacquisition. Document saves do not acknowledge project-wide reconciliation: after all consequential understanding is reconciled, explicitly acknowledge with the attached owner's id and a truthful reason/explanation.
+
 Question-only `context_project action=read_question` retains bounded revision-pinned reads. Literal search covers metadata/questions and direct explicit Brief/topic sources; archive body is full-view historical provenance only. No reconstructed decision query, FTS or recursive neighbor search. Tighten hides/restores/retires topics; unhiding a reference/superseded topic does not promote lifecycle. Refs remain context_link's responsibility.
 
 ## Maintaining current understanding
+
+Topics own detailed rules and reasons; the Brief stays concise with current qualifications and read routes. This is targeted maintenance, not permission to reorganize target-project memory, create a second index or perform size-only cleanup.
 
 Identify the old rule and affected representations, read current pinned sources, then replace or qualify contradicted claims in their owning documents. Preserve reasons, negation, uncertainty and source of agreement. Check changed excerpts before handoff. Literal search is not proof that every affected explanation was found. Direct-source access does not authorize edits to another owner or knowledge library. Consult historical source when current documents do not explain a governing constraint; do not infer currentness/approval, and ask on contradictions.
 

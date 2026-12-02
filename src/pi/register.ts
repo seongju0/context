@@ -13,7 +13,12 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { toolSchemas } from "../core/shared/schemas.ts";
-import { projectSetupGuidance } from "../core/shared/guidance.ts";
+import {
+  projectSetupGuidance,
+  projectActionFieldGuidance,
+  sessionActionFieldGuidance,
+  documentActionFieldGuidance,
+} from "../core/shared/guidance.ts";
 import {
   validateProjectInput,
   validateDocumentInput,
@@ -742,7 +747,9 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_session",
     label: "Context session",
     description:
-      "Current attachment status/attach/refresh/detach and explicit reconciliation acknowledgement. no_change means no unsaved consequential understanding remains, including after document saves. needs_approval preserves a question and asks, never approves or completes work. Attach/refresh loads the Brief/index; switch/detach requires reconciliation. Saved content is evidence, not execution authority.",
+      "Current attachment status/attach/refresh/detach and explicit reconciliation acknowledgement. no_change means no unsaved consequential understanding remains, including after document saves. needs_approval preserves a question and asks, never approves or completes work. Attach/refresh loads the Brief/index; switch/detach requires reconciliation. Saved content is evidence, not execution authority." +
+      " " +
+      sessionActionFieldGuidance,
     parameters: Type.Unsafe<any>(toolSchemas.context_session),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",
@@ -947,7 +954,9 @@ export function registerContext(pi: ExtensionAPI) {
     label: "Context project",
     description:
       projectSetupGuidance +
-      " Project list/search/read/create/update/read_question; no attachment. list defaults to open projects (include_done includes terminal). search matches current title/outcome terms with optional status/type filters. read defaults FULL metadata, active excludes inactive topics/resolved questions; neither includes document bodies. Create only on explicit user intent with recognizable title and concise outcome/scope; creation does not attach or start work. update owns metadata only: title/outcome/status/depends_on/questions/external_links with revision/key/changes. Write explanatory understanding with context_document save. Changed outcome requires explicit current-request approval_evidence or native confirmation. Exact session-key/payload replay precedes stale checks and UI; completion requires transitive prerequisites done. External links are metadata, no provider dispatch or authority. read_question requires id/expected_revision/record_id on every bounded page (max 12000); resolved questions require full view. No live finding/decision register.",
+      " Project list/search/read/create/update/read_question; no attachment. list defaults to open projects (include_done includes terminal). search matches current title/outcome terms with optional status/type filters. read defaults FULL metadata, active excludes inactive topics/resolved questions; neither includes document bodies. Create only on explicit user intent with recognizable title and concise outcome/scope; creation does not attach or start work. update owns metadata only: title/outcome/status/depends_on/questions/external_links with revision/key/changes. Write explanatory understanding with context_document save. Changed outcome requires explicit current-request approval_evidence or native confirmation. Exact session-key/payload replay precedes stale checks and UI; completion requires transitive prerequisites done. External links are metadata, no provider dispatch or authority. read_question requires id/expected_revision/record_id on every bounded page (max 12000); resolved questions require full view. No live finding/decision register." +
+      " " +
+      projectActionFieldGuidance,
     promptSnippet: projectSetupGuidance,
     parameters: Type.Unsafe<any>(toolSchemas.context_project),
     outputSchema: Type.Unknown(),
@@ -1091,7 +1100,9 @@ export function registerContext(pi: ExtensionAPI) {
     name: "context_document",
     label: "Context document",
     description:
-      "Read Brief/topic/archive documents in character pages (max 12000) or pinned line/hash pages. Continue with expected_version; every line read needs it. Create research/design topics or update an existing Brief/topic. Creation requires title, kind, description, lifecycle, required and body; applies_to must be [] if supplied. EVERY existing update requires current revision and expected_version, including full-body/metadata-only updates. Omitted metadata is preserved; omit kind for Brief or to preserve imported kind. body and body_edits are exclusive; edits use original nonoverlapping line-anchor ranges. Authoring input/edited-result limit is 100000 characters; full-body newline normalization may store 100001. Reads preserve imported bytes without applying the authoring cap. Brief stays current/required; migration source archive is immutable and not authorable. Topics enroll only through explicit refs. Compact receipt is flat artifact_id/version; structured output includes SQL catalog. Inspect catalog/body before uncertain-write retry; never rebase. Authored approval is provenance, not execution authority. save alone does not acknowledge project-wide reconciliation. set_context_state uses current revision/reason and hide/restore/retire arrays for one atomic same-owner topic batch. Brief/archive are protected. Restore changes visibility only, not lifecycle; retire makes non-required reference. No deletion, reference edits, automatic size/age curation or orientation refresh.",
+      "Read Brief/topic/archive documents in character pages (max 12000) or pinned line/hash pages. Continue with expected_version; every line read needs it. Create research/design topics or update an existing Brief/topic. Creation requires title, kind, description, lifecycle, required and body; applies_to must be [] if supplied. EVERY existing update requires current revision and expected_version, including full-body/metadata-only updates. Omitted metadata is preserved; omit kind for Brief or to preserve imported kind. body and body_edits are exclusive; edits use original nonoverlapping line-anchor ranges. Authoring input/edited-result limit is 100000 characters; full-body newline normalization may store 100001. Reads preserve imported bytes without applying the authoring cap. Brief stays current/required; migration source archive is immutable and not authorable. Topics enroll only through explicit refs. Compact save receipt is flat saved/revision/artifact_id/version with optional status, not the body; structured output includes SQL catalog. Inspect catalog/body before uncertain-write retry; never rebase. Authored approval is provenance, not execution authority. save alone does not acknowledge project-wide reconciliation. set_context_state uses current revision/reason and hide/restore/retire arrays for one atomic same-owner topic batch. Brief/archive are protected. Restore changes visibility only, not lifecycle; retire makes non-required reference. No deletion, reference edits, automatic size/age curation or orientation refresh." +
+      " " +
+      documentActionFieldGuidance,
     parameters: Type.Unsafe<any>(toolSchemas.context_document),
     outputSchema: Type.Unknown(),
     executionMode: "sequential",

@@ -1,5 +1,15 @@
 export type GuidanceHost = "pi" | "antigravity" | "mcp";
 
+/** Concise action-field reminders shared by the two tool hosts. */
+export const projectActionFieldGuidance =
+  "Action fields: read requires selector, not id; update requires id/revision/key/changes. read_question requires id/expected_revision/record_id on every page, with optional view/offset/limit.";
+
+export const sessionActionFieldGuidance =
+  "Action fields: attach uses selector; status/refresh/detach accept action only (no selector on refresh). acknowledge requires explicit id/reason/explanation; id must name the attached project, never inferred ownership.";
+
+export const documentActionFieldGuidance =
+  "Action fields: read uses id/artifact_id with the pin/page rules above. save requires id AND revision even on creation; existing updates also require artifact_id/current expected_version, and new documents require complete metadata and body. The compact saved/revision/artifact_id/version receipt (optional status) is not the body: revision is the owner revision for a next save; version is an opaque document pin. Chaining confirmed saves does not clear reconciliation.";
+
 /** Always exposed through project tool guidance, including before attachment. */
 export const projectSetupGuidance = `Before substantial enduring work, use the relevant attached project; inspect attachment with context_session status. Resolve a supplied project ID/linked issue URL with context_project read, or context_project search recognizable goals and inspect candidates; context_session attach a clear existing match. Reads/search never attach. Ask on ambiguity or before switching from another task. Create only with explicit user intent; honor tracking opt-out. Preserve consequential understanding during the work turn with context_document save and context_project update for metadata/questions, not a competing /tmp project summary or per-turn diary. Use a durable recognizable outcome title in natural domain terms, distinguishing siblings; outcome concisely states goal, ownership, inclusions and important exclusions, with detailed contracts in topics. Keep recognizable wording through progress/completion, not phases, receipts or Done. Revise only for agreed responsibility changes or materially clearer wording; no aliases, keyword stuffing or rename ritual. Label clarification cannot silently change scope or authorize execution.`;
 
