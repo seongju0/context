@@ -585,6 +585,10 @@ try {
   );
   assert.match(reconciled.content, /Compaction reconciliation pending/);
   for (const text of [request.content, reconciled.content]) {
+    assert.match(text, /If your assignment forbids Context mutation/);
+    assert.match(text, /return unsaved findings to the parent/);
+    assert.match(text, /needs_approval, which writes a question/);
+    assert.match(text, /Never falsely acknowledge no_change/);
     assert.match(text, /Brief\/owning topic with context_document/);
     assert.match(text, /context_project update only for metadata\/questions/);
     assert.match(text, /draft\/sign-off\/reopened attribution beside the owning claims/);

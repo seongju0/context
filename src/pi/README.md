@@ -49,7 +49,7 @@ Pi Startup / Discovery
 
 - **State ownership:** Attachment (`context-selection-v1`), anchors (`context-anchor-v1`), compaction markers (`context-compaction-v1`), and preservation receipts (`context-preservation-receipt-v1`) are appended to Pi's own session journal via `pi.appendEntry()`. Briefs (`context-brief-v1`), notices, and preservation requests use current `context-*` custom-message labels. Project data lives in SQLite (`context.sqlite`).
 - **Compaction boundary:** Pi remains the compaction owner. Context only appends preservation focus to `event.preparation` in `session_before_compact` and reloads the brief on the next normal request after `session_compact`.
-- **Subagent integration:** Pi's `subagent` extension imports `delegation.ts` (to prepare/validate grants in the parent) and generates a per-child wrapper pointing at `realpath(reader.ts)`, which Pi loads into the child RPC process instead of the full `index.ts`.
+- **Subagent integration:** With the matching full-tool launcher, ordinary children discover this full extension through normal global/target-worktree resources, not a copied parent closure or attachment. Legacy saved children still load their fixed reader wrapper instead; see [access boundaries](#subagent-context-access). Updating this adapter alone does not install or activate the new launcher.
 
 External relationships use the same checkpoint `external_links` metadata contract as MCP; see [external project links](../core/README.md#external-project-links). The provider executor and `/context sync` are retired (sync reports an explicit diagnostic, never selects a project). Existing authorized tools and host/agent policy own external reads/writes and confirmations, not Context. API4 refreshes marked API3 and older API briefs that use the current session labels; it does not restore retired `todo-*` metadata.
 
@@ -115,7 +115,19 @@ sequenceDiagram
 
 Preservation is best effort, not a guaranteed pre-compaction checkpoint. With automatic compaction enabled, the trigger is the earlier of 90% of the model window or a safety margin before Pi's configured compaction boundary. If usage has already reached that boundary, Context does not force another turn: native compaction takes priority. The precise threshold calculation lives in `register.ts`.
 
-## Subagent Scoped Reader Boundary
+## Subagent Context Access
+
+### Ordinary new children
+
+With the matching full-tool launcher, children discover Context through shared global and target-worktree configuration/trust. Updating Context alone does not activate that launcher. See the launcher's README for startup prerequisites, CLI resource choices, trust handling, dialogs, nesting and transport/stop limits.
+
+When Context is configured, the child receives its normal tools and lifecycle hooks, starts detached, and attaches only within its assignment. Reopen restores the child's own selection, never the parent's. Relative store configuration follows the target cwd; intentionally shared nondefault stores should use an absolute `CONTEXT_STORE_PATH`. No automatic attach/create, migration or copied approval state occurs.
+
+Tool availability is not write authority. For an assignment that forbids Context mutation, return unsaved findings to the parent instead of saving, adding questions or acknowledging reconciliation. In particular, `needs_approval` writes a question and is not a harmless read-only fallback; never falsely acknowledge `no_change`. This is an instructional scope boundary, **not mechanical enforcement**. Normal preservation can still request an extra `continue: true` turn near its threshold, even for a no-write assignment. Hook emission alone does not change project revision/questions; native compaction still takes priority.
+
+### Legacy saved children only
+
+New spawns reject removed `contextArtifacts`, `web` and `mcpServers` inputs before effects. They cannot opt into the old restricted mode. Reopening an old snapshot does not widen its tools or grants: the launcher regenerates the captured wrapper, preserving exact pins and root restrictions without migration/backfill. The retained boundary is:
 
 ```text
 Parent (Pi)                               Child Subagent (isolated Pi RPC)
@@ -124,7 +136,7 @@ Parent (Pi)                               Child Subagent (isolated Pi RPC)
                                           └─ readOnly SQLite, fixed UUIDs + expected_version
 ```
 
-`src/pi/` exposes the stable three-file public surface expected by Pi and `subagent`:
+`src/pi/` retains the stable three-file public surface for ordinary discovery and legacy consumers:
 
 - `index.ts` — Pi extension entry (`registerContext(pi)`)
 - `delegation.ts` — re-export of `src/core/projects/delegation.ts`

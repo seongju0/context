@@ -1067,6 +1067,13 @@ try {
   ])
     assert.match(context.messages.at(-1).content, step);
   assert.doesNotMatch(context.messages.at(-1).content, /Observe.*current_state/);
+  assert.match(context.messages.at(-1).content, /With the matching full-tool native launcher/);
+  assert.match(context.messages.at(-1).content, /normal tools, including Context when configured/);
+  assert.match(context.messages.at(-1).content, /Updating Context alone does not activate/);
+  assert.match(context.messages.at(-1).content, /do not inherit the parent's Context attachment/);
+  assert.match(context.messages.at(-1).content, /return unsaved findings to the parent/);
+  assert.match(context.messages.at(-1).content, /needs_approval, which writes a question/);
+  assert.match(context.messages.at(-1).content, /Never falsely acknowledge no_change/);
   // A malformed unrelated owner must not prevent an attached session from watching its own scope.
   const siblingJSON = savedJSON(sibling);
   replaceJSON(sibling, JSON.stringify({ ...JSON.parse(siblingJSON), title: "" }));
@@ -2812,6 +2819,7 @@ try {
   tokens = 255616;
   assert.equal((await proactive.emit("turn_end", turn))[0], undefined); // Native compaction wins a jump.
   tokens = 239232;
+  const beforePreservation = (await readKnown(root, proactiveTodo)).todo;
   const prior = { type: "custom", customType: "other-extension", data: {} };
   const [draft] = await proactive.emit("turn_end", { ...turn, entries: [prior] });
   assert.equal(draft.continue, true);
@@ -2828,6 +2836,11 @@ try {
   const [delivered] = await proactive.emit("context", { messages: [persistedUser] });
   const request = delivered.messages.find((message) => message.customType === preservationType);
   assert(request);
+  assert.deepEqual(
+    (await readKnown(root, proactiveTodo)).todo,
+    beforePreservation,
+    "emitting/delivering the preservation hook does not write project state or questions",
+  );
   const nextUser = { role: "user", content: "Continue", timestamp: 9000 };
   proactive.stored.push({ type: "message", message: nextUser });
   const [stable] = await proactive.emit("context", { messages: [...delivered.messages, nextUser] });
