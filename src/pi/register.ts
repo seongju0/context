@@ -647,7 +647,12 @@ export function registerContext(pi: ExtensionAPI) {
           detach(ctx);
         return { messages: project(messages, ctx) };
       }
-      if (loadedMessage && hasMissingAnchor(messages, [loadedMessage, ...notes], anchors)) {
+      // Scheduled refreshes replace old anchors; only diagnose a snapshot we intend to reuse.
+      if (
+        !refreshPending &&
+        loadedMessage &&
+        hasMissingAnchor(messages, [loadedMessage, ...notes], anchors)
+      ) {
         refreshPending = true;
         ctx.ui.notify(
           "Project context reset to repair a missing message anchor; saved project data is unchanged.",

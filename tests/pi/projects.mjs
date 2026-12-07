@@ -33,6 +33,7 @@ import {
   validateArtifactDelegation,
 } from "../../src/core/projects/delegation.ts";
 import { restoreSelection, resumeBundle, selectionEntry } from "../../src/core/projects/session.ts";
+import { contextType } from "../../src/pi/context.ts";
 import {
   compactionEntry,
   acknowledgementEntry,
@@ -2378,6 +2379,12 @@ try {
   for (const reason of ["manual", "threshold", "overflow"]) {
     const compacting = await instance();
     await compacting.call("context_session", { action: "attach", selector: sibling.todo.id });
+    const anchoredUser = { role: "user", content: "Before compaction", timestamp: 25 };
+    compacting.stored.push({ type: "message", message: anchoredUser });
+    const [beforeContext] = await compacting.emit("context", { messages: [anchoredUser] });
+    const beforeBrief = beforeContext.messages.find(
+      (message) => message.customType === contextType,
+    );
     const prep = preparation(true);
     const [beforeResult] = await compacting.emit("session_before_compact", {
       preparation: prep,
@@ -2398,7 +2405,16 @@ try {
     // Fresh context loads saved state separately from the lossy summary.
     const continuedUser = { role: "user", content: "Continue after compaction", timestamp: 50 };
     compacting.stored.push({ type: "message", message: continuedUser });
-    const [afterContext] = await compacting.emit("context", { messages: [continuedUser] });
+    // Compaction may retain or remove the old anchor. Both require a fresh brief, not a repair warning.
+    const continuedMessages =
+      reason === "threshold" ? [anchoredUser, continuedUser] : [continuedUser];
+    const [afterContext] = await compacting.emit("context", { messages: continuedMessages });
+    const afterBrief = afterContext.messages.filter(
+      (message) => message.customType === contextType,
+    );
+    assert.equal(afterBrief.length, 1);
+    assert.notEqual(afterBrief[0].details.load_id, beforeBrief.details.load_id);
+    assert.ok(!compacting.warnings.some((text) => /missing message anchor/.test(text)));
     assert.match(afterContext.messages.at(-1).content, /Compaction reconciliation pending/);
     assert.match(afterContext.messages.at(-1).content, /Observe/);
     const reopened = await instance(compacting.stored);
@@ -2437,6 +2453,7 @@ try {
       acknowledgedContext.messages.at(-1).content,
       /Compaction reconciliation pending/,
     );
+    assert.ok(!reopened.warnings.some((text) => /missing message anchor/.test(text)));
   }
   const failingCompaction = await instance();
   await failingCompaction.call("context_session", { action: "attach", selector: sibling.todo.id });
@@ -4675,6 +4692,36 @@ try {
       compactedPayload.content.length,
     ),
     compactedPayload.content,
+  );
+
+  // An anchor disappearing without a scheduled refresh remains a visible, recoverable failure.
+  const missingAnchor = await instance();
+  await missingAnchor.call("context_session", { action: "attach", selector: sibling.todo.id });
+  const anchoredUser = { role: "user", content: "Original boundary", timestamp: 600 };
+  missingAnchor.stored.push({ type: "message", message: anchoredUser });
+  const [anchoredContext] = await missingAnchor.emit("context", { messages: [anchoredUser] });
+  const previousBrief = anchoredContext.messages.find(
+    (message) => message.customType === contextType,
+  );
+  const savedBeforeRepair = savedJSON(sibling);
+  const replacementUser = { role: "user", content: "Unexpected history change", timestamp: 601 };
+  missingAnchor.stored.push({ type: "message", message: replacementUser });
+  const [repairedContext] = await missingAnchor.emit("context", { messages: [replacementUser] });
+  const repairedBrief = repairedContext.messages.filter(
+    (message) => message.customType === contextType,
+  );
+  assert.equal(repairedBrief.length, 1);
+  assert.notEqual(repairedBrief[0].details.load_id, previousBrief.details.load_id);
+  assert.equal(
+    missingAnchor.warnings.filter((text) => /missing message anchor/.test(text)).length,
+    1,
+  );
+  assert.equal(missingAnchor.ctx.aborted, undefined);
+  assert.equal(savedJSON(sibling), savedBeforeRepair);
+  await missingAnchor.emit("context", { messages: repairedContext.messages });
+  assert.equal(
+    missingAnchor.warnings.filter((text) => /missing message anchor/.test(text)).length,
+    1,
   );
 
   // Pending sign-off survives a brand-new session; acknowledgement does not approve the proposal.
