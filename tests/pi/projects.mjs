@@ -146,11 +146,13 @@ async function instance(
   deferMessages = false,
   persistentSession = false,
   journal = undefined,
+  options = {},
 ) {
   const runtime = createExtensionRuntime();
   const stored = [...(journal ? journal.getBranch() : branch)];
   const warnings = [];
   const statuses = [];
+  const statusRecords = [];
   const confirmations = [];
   const selects = [];
   const inputs = [];
@@ -185,7 +187,8 @@ async function instance(
   const ctx = {
     cwd: scratch,
     hasUI: interactive,
-    mode: interactive ? "tui" : "print",
+    mode: options.mode ?? (interactive ? "tui" : "print"),
+    model: options.model,
     tools: [],
     waitForIdle: async () => {},
     sessionManager: journal ?? {
@@ -196,7 +199,10 @@ async function instance(
     },
     ui: {
       notify: (text) => warnings.push(text),
-      setStatus: (_, text) => statuses.push(text),
+      setStatus: (key, text) => {
+        statusRecords.push({ key, text });
+        if (key === "todo") statuses.push(text);
+      },
       setWidget() {},
       confirm: async () => confirmations.shift() ?? false,
       select: async (title, labels) => {
@@ -264,6 +270,7 @@ async function instance(
     flush,
     warnings,
     statuses,
+    statusRecords,
     confirmations,
     selects,
     inputs,
@@ -2767,6 +2774,160 @@ try {
   assert.match(pendingStats.statuses.at(-1), /^project · done · brief pending · /);
   await smallModel.call("context_session", { action: "attach", selector: sibling.todo.id });
   smallModel.ctx.model = { contextWindow: 1000000 };
+
+  // Native metadata uses the real extension loader; the status sink is the RPC/UI boundary.
+  {
+    const oldAdvertisement = process.env.HERDR_CHAT_CONTEXT_UI_V1;
+    const oldSubagent = process.env.PI_SUBAGENT;
+    const nativeKey = "context-project-ui-v1";
+    const snapshots = (session) =>
+      session.statusRecords
+        .filter((record) => record.key === nativeKey)
+        .map((record) => JSON.parse(record.text));
+    const emptySnapshot = (sessionId = "test-session") => ({
+      version: 1,
+      sessionId,
+      statusKey: "todo",
+      project: null,
+      briefTokens: null,
+      contextWindow: null,
+    });
+    try {
+      delete process.env.HERDR_CHAT_CONTEXT_UI_V1;
+      delete process.env.PI_SUBAGENT;
+      const owner = await create(root, "project", "Native header", "Synthetic native metadata");
+      const ordinary = await instance([], true, false, false, undefined, { mode: "rpc" });
+      await ordinary.call("context_session", { action: "attach", selector: owner.todo.id });
+      assert.deepEqual(snapshots(ordinary), []);
+      process.env.HERDR_CHAT_CONTEXT_UI_V1 = "1";
+      const tui = await instance([], true);
+      await tui.call("context_session", { action: "attach", selector: owner.todo.id });
+      assert.deepEqual(snapshots(tui), []);
+      assert.deepEqual(tui.statuses, ordinary.statuses, "opt-in does not alter legacy TUI bytes");
+      const printed = await instance();
+      assert.deepEqual(printed.statusRecords, []);
+      process.env.PI_SUBAGENT = "1";
+      const child = await instance([], true, false, false, undefined, { mode: "rpc" });
+      await child.call("context_session", { action: "attach", selector: owner.todo.id });
+      assert.deepEqual(snapshots(child), []);
+      assert.deepEqual(child.statuses, ordinary.statuses);
+      delete process.env.PI_SUBAGENT;
+      process.env.HERDR_CHAT_CONTEXT_UI_V1 = "true";
+      const wrongAdvertisement = await instance([], true, false, false, undefined, { mode: "rpc" });
+      assert.deepEqual(snapshots(wrongAdvertisement), []);
+      process.env.HERDR_CHAT_CONTEXT_UI_V1 = "1";
+      const native = await instance([], true, false, false, undefined, {
+        mode: "rpc",
+        model: { api: "anthropic-messages", contextWindow: 272000 },
+      });
+      assert.deepEqual(snapshots(native), [emptySnapshot()]);
+      await native.call("context_session", { action: "attach", selector: owner.todo.id });
+      const pending = {
+        ...emptySnapshot(),
+        project: { id: owner.todo.id, title: "Native header", status: "todo" },
+        contextWindow: 272000,
+      };
+      assert.deepEqual(snapshots(native)[1], pending);
+      const [projected] = await native.emit("context", { messages: [] });
+      const delivered = projected.messages.find((message) => message.customType === contextType);
+      const tokens = estimateTokens({
+        role: "user",
+        content: [{ type: "text", text: delivered.content }],
+        timestamp: delivered.timestamp,
+      });
+      assert.ok(Number.isSafeInteger(tokens) && tokens > 0);
+      assert.deepEqual(snapshots(native).at(-1), { ...pending, briefTokens: tokens });
+      assert.deepEqual(native.statuses.slice(0, 2), ordinary.statuses.slice(0, 2));
+      assert.deepEqual(
+        native.stored
+          .map((entry) => entry.customType)
+          .filter((type) => type !== "context-anchor-v1"),
+        ordinary.stored.map((entry) => entry.customType),
+        "publishing metadata adds no selection, model message or journal entry",
+      );
+      const beforeModels = [...native.stored];
+      // Publication reads the current context identity, even before restore updates module state.
+      native.ctx.sessionManager.getSessionId = () => "current-rpc-session";
+      for (const model of [
+        { contextWindow: 1000 },
+        { contextWindow: 0 },
+        { contextWindow: -1 },
+        { contextWindow: 1.5 },
+        { contextWindow: Number.MAX_SAFE_INTEGER + 1 },
+        { contextWindow: Infinity },
+        { api: "pi-virtual", contextWindow: 272000 },
+        undefined,
+      ]) {
+        native.ctx.model = model;
+        await native.emit("model_select", { model });
+        assert.deepEqual(snapshots(native).at(-1), {
+          ...pending,
+          sessionId: "current-rpc-session",
+          briefTokens: tokens,
+          contextWindow: model?.contextWindow === 1000 ? 1000 : null,
+        });
+      }
+      assert.deepEqual(native.stored, beforeModels, "model display events have no session effects");
+      await native.call("context_project", {
+        action: "update",
+        id: owner.todo.id,
+        revision: 1,
+        key: "native-observed-title",
+        changes: { title: " Renamed\nheader ", status: "in_progress" },
+      });
+      assert.deepEqual(snapshots(native).at(-1).project, {
+        id: owner.todo.id,
+        title: "Renamed header",
+        status: "in_progress",
+      });
+      assert.equal(snapshots(native).at(-1).briefTokens, tokens);
+      await native.call("context_session", { action: "refresh" });
+      await native.emit("context", { messages: [] }); // Persist the delivered orientation anchor.
+      const refreshedTokens = snapshots(native).at(-1).briefTokens;
+      assert.ok(refreshedTokens > 0);
+      const reopened = await instance(native.stored, true, false, false, undefined, {
+        mode: "rpc",
+        model: { contextWindow: 272000 },
+      });
+      const restored = snapshots(reopened);
+      assert.deepEqual(
+        restored[0],
+        emptySnapshot(),
+        "restore clears even a retained loaded estimate",
+      );
+      assert.equal(restored.at(-1).project.title, "Renamed header");
+      assert.equal(restored.at(-1).briefTokens, refreshedTokens);
+      assert.equal(restored.at(-1).contextWindow, 272000);
+      const beforeTree = snapshots(reopened).length;
+      await reopened.emit("session_tree");
+      assert.deepEqual(snapshots(reopened).slice(beforeTree), restored);
+      await reopened.emit("session_shutdown");
+      assert.deepEqual(snapshots(reopened).at(-1), emptySnapshot());
+      await native.emit("session_compact", { reason: "manual" });
+      assert.equal(snapshots(native).at(-1).briefTokens, null);
+      await native.emit("context", { messages: [] });
+      assert.ok(snapshots(native).at(-1).briefTokens > 0);
+      // Corrupt saved title fixture: sanitization-empty identity has a stable native fallback.
+      const current = await locate(root, owner.todo.id);
+      replaceJSON(current, JSON.stringify({ ...current.todo, title: "\u0000\n " }));
+      await native.emit("session_tree");
+      assert.equal(snapshots(native).at(-1).project.title, `Project ${owner.todo.id}`);
+      await native.call("context_session", {
+        action: "acknowledge",
+        id: owner.todo.id,
+        reason: "no_change",
+        explanation: "Synthetic fixture is current",
+      });
+      await native.call("context_session", { action: "detach" });
+      assert.deepEqual(snapshots(native).at(-1), emptySnapshot("current-rpc-session"));
+      assert.equal(native.statuses.at(-1), undefined);
+    } finally {
+      if (oldAdvertisement === undefined) delete process.env.HERDR_CHAT_CONTEXT_UI_V1;
+      else process.env.HERDR_CHAT_CONTEXT_UI_V1 = oldAdvertisement;
+      if (oldSubagent === undefined) delete process.env.PI_SUBAGENT;
+      else process.env.PI_SUBAGENT = oldSubagent;
+    }
+  }
 
   // Usage awareness stays lightweight; preservation is an actionable, persisted one-shot boundary.
   const usageNotes = (messages) =>

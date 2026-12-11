@@ -227,6 +227,37 @@ export function registerContext(pi: ExtensionAPI) {
         ? `project · ${item.todo.status.replaceAll("_", " ")} · brief ${tokens} · ${cleanLabel(item.todo.title)}`
         : undefined,
     );
+    if (
+      ctx.mode === "rpc" &&
+      process.env.HERDR_CHAT_CONTEXT_UI_V1 === "1" &&
+      process.env.PI_SUBAGENT !== "1"
+    )
+      ctx.ui.setStatus(
+        "context-project-ui-v1",
+        JSON.stringify({
+          version: 1,
+          sessionId: ctx.sessionManager.getSessionId(),
+          statusKey: "todo",
+          project: item
+            ? {
+                id: item.todo.id,
+                title: cleanLabel(item.todo.title).trim() || `Project ${item.todo.id}`,
+                status: item.todo.status,
+              }
+            : null,
+          briefTokens:
+            item &&
+            typeof loadedTokens === "number" &&
+            Number.isSafeInteger(loadedTokens) &&
+            loadedTokens >= 0
+              ? loadedTokens
+              : null,
+          contextWindow:
+            item && typeof window === "number" && Number.isSafeInteger(window) && window > 0
+              ? window
+              : null,
+        }),
+      );
   }
   function observe(
     item: Located & { updated_parent?: Pick<Todo, "id" | "revision" | "status"> },

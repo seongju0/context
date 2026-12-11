@@ -115,6 +115,52 @@ sequenceDiagram
 
 Preservation is best effort, not a guaranteed pre-compaction checkpoint. With automatic compaction enabled, the trigger is the earlier of 90% of the model window or a safety margin before Pi's configured compaction boundary. If usage has already reached that boundary, Context does not force another turn: native compaction takes priority. The precise threshold calculation lives in `register.ts`.
 
+## Native project-header snapshots
+
+A supporting native Pi host can opt into read-only project metadata by setting
+`HERDR_CHAT_CONTEXT_UI_V1=1` on its RPC child. Context then publishes JSON under
+the reserved `setStatus` key `context-project-ui-v1`, alongside the unchanged
+legacy `todo` status. Publication requires RPC mode, UI availability and
+`PI_SUBAGENT` not equal to `1`; TUI, ordinary RPC hosts and subagents retain only
+the existing status behavior. This local capability advertisement is not authentication.
+
+The closed v1 payload has exactly these fields:
+
+```json
+{
+  "version": 1,
+  "sessionId": "current Pi session id",
+  "statusKey": "todo",
+  "project": { "id": "project UUID", "title": "Project title", "status": "in_progress" },
+  "briefTokens": 8100,
+  "contextWindow": 272000
+}
+```
+
+`project.status` is `todo`, `in_progress`, `done` or `canceled`. Titles use the
+existing plain-text label cleaner and trimming; a title empty after cleaning is
+shown as `Project <id>` without changing saved metadata. `briefTokens` is a
+nonnegative safe integer or null; `contextWindow` is a positive safe integer or
+null (including for virtual models). Zero tokens remain zero, not pending.
+
+The estimate covers the **loaded projected orientation plus guidance and
+reconciliation prefix**, not total conversation usage, supplemental notices,
+tool history, artifact reads, all project documents or necessarily the latest
+saved Brief. Metadata changes appear when Context observes them, not through
+an idle store watcher. Existing display calls publish pending then loaded
+attachment estimates, observed metadata/model changes, refresh, compaction,
+restore, detach and shutdown. No extra project reads, session messages,
+selection writes or model effects are introduced.
+
+When no project is currently displayable, `project`, `briefTokens` and
+`contextWindow` are all null, even if a loaded estimate still exists during
+restore/shutdown. This is a display reset, **not proof of detachment**. Each
+publication uses the session id from its current Pi context. Consumers must
+validate the reserved record and keep legacy fallback rather than parsing the
+formatted `todo` string. Old hosts receive legacy status only without opt-in;
+old extensions provide no structured header. This protocol does not install
+or reload either side.
+
 ## Subagent Context Access
 
 ### Ordinary new children
